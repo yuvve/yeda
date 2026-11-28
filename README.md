@@ -18,7 +18,13 @@ yeda                  # open it
 ## Read and annotate
 ![Reader](yeda-tui/screenshots/reader.png)
 
-A PDF reader based on Zotero's: highlights, underlines, notes, text, image areas and ink, saved in the library next to the paper, so the Android app shows them too. Column mode reads two-column papers one column at a time. `:critic` reviews the selected paper and checks its references; the reader shows the [review annotations](yeda-tui/screenshots/critic.png) separately. `zc` hides or shows them, `za` your own.
+A PDF reader based on Zotero's: highlights, underlines, notes, text, image areas and ink, saved in the library next to the paper, so the Android app shows them too. Column mode reads two-column papers one column at a time.
+
+`:critic` reviews the selected paper with an LLM, checks its references, and shows findings as a separate, read-only set of annotations. `zc` hides or shows them, `za` your own.
+
+![A :critic review in the reader](yeda-tui/screenshots/critic.png)
+
+![The :critic status line](yeda-tui/screenshots/critic-command.png)
 
 ## Follow the citations
 ![Citation graph](yeda-tui/screenshots/graph.png)
