@@ -63,7 +63,7 @@ export interface Binding {
 }
 
 const COLOUR_TOOLS = ['highlight', 'underline', 'note', 'text', 'image'];
-const HINTED = new Set(['z', 't', 'C']);
+const HINTED = new Set(['g', 'z', 't', 'C']);
 const KEEP: Record<string, true> = {
 	v: true, h: true, j: true, k: true, l: true, w: true, b: true, e: true, 0: true, $: true,
 	n: true, N: true, y: true, o: true, Escape: true, Enter: true, J: true, K: true, ' ': true,
@@ -273,7 +273,7 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 			help: 'Next / previous page',
 			run: (r, shift) => (shift ? r.navigateToPreviousPage() : r.navigateToNextPage()),
 		},
-		{ keys: ['g', 'g'], help: 'First page', run: r => r.navigateToFirstPage() },
+		{ keys: ['g', 'g'], hint: 'first page', help: 'First page', run: r => r.navigateToFirstPage() },
 		{ keys: ['G'], help: 'Last page', run: r => r.navigateToLastPage() },
 		{ label: 'NG', help: 'Go to page N' },
 		{ keys: ['/'], help: 'Search', run: r => r.toggleFindPopup({ open: true }) },
@@ -292,8 +292,8 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 			if (cursor.mode() !== 'visual') return false;
 			cursor.swap();
 		} },
-		{ keys: ['o', 'g'], help: 'Jump to a section', run: r => showToc(r) },
-		{ keys: ['a', 'g'], help: 'Jump to an annotation', run: r => showAnnotations(r) },
+		{ keys: ['g', 'o'], hint: 'section (search the outline)', help: 'Jump to a section', run: r => showToc(r) },
+		{ keys: ['g', 'a'], hint: 'annotation (search them)', help: 'Jump to an annotation', run: r => showAnnotations(r) },
 		{ keys: ['t', 'h'], hint: 'highlight', help: 'Highlight tool; with a selection, highlight it', status: r => r._state.tool.type === 'highlight', run: r => applyTool(r, 'highlight') },
 		{ keys: ['t', 'u'], hint: 'underline', help: 'Underline tool; with a selection, underline it', status: r => r._state.tool.type === 'underline', run: r => applyTool(r, 'underline') },
 		{ keys: ['t', 'n'], hint: 'note', help: 'Note tool; in caret mode, place a note at the caret', status: r => r._state.tool.type === 'note', run: r => applyTool(r, 'note') },

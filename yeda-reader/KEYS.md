@@ -35,8 +35,8 @@ Generated from `src/vim.ts`; do not edit.
 | `-` | Zoom out |
 | `=` | Reset zoom |
 | `o` | Visual: other end of the selection; area: other corner |
-| `og` | Jump to a section |
-| `ag` | Jump to an annotation |
+| `go` | Jump to a section |
+| `ga` | Jump to an annotation |
 | `th` | Highlight tool; with a selection, highlight it |
 | `tu` | Underline tool; with a selection, underline it |
 | `tn` | Note tool; in caret mode, place a note at the caret |

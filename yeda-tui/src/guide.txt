@@ -307,10 +307,10 @@ THE READER  ( o, yeda read )
     j k                    scroll / move down or up a line in caret mode
     J K Space Shift-Space  next / previous page
     Ctrl-d Ctrl-u          half a page down / up
-    gg G NG                first / last / Nth page
+    gg G NG                first / last / Nth page; g shows a hint menu
+    go ga                  search the table of contents / annotations and jump to one
     / n N                  search, next / previous result (moves the caret)
     + - =                  zoom in / out / reset
-    og ag                  search the table of contents / annotations and jump to one
     v                      enter caret mode; repeat to select text, then to stop
     h l w b e 0 $          character, word, and line-end motions in caret mode
     zz                     center the view on the caret
