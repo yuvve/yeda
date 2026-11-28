@@ -248,6 +248,8 @@ pub struct DiffView {
 pub enum Retry {
     OpenPdf,
     Command(String),
+    /// The `:discover` form, still open with what was typed into it.
+    DiscoverForm { fresh: bool },
     /// Back to the `:secrets` menu.
     Secrets,
 }
@@ -3168,11 +3170,9 @@ impl App {
         self.refilter();
     }
 
-    /// `args` is `[table] [llm profile]`; `all` covers every visible reference instead of the selected one.
-    /// `command` is the whole command line, run again once a missing key is entered.
-    /// The API key or OAuth credentials stored for `b`'s provider, else a prompt naming it, after
-    /// which `command` runs again. `None` while prompting.
-    fn llm_key(&mut self, b: &yeda_core::llm::Bound, command: &str) -> Option<Option<String>> {
+    /// The API key or OAuth credentials stored for `b`'s provider, else a prompt naming it. `retry`
+    /// runs once the key is there. `None` while it is being read or asked for.
+    fn llm_key(&mut self, b: &yeda_core::llm::Bound, retry: Retry) -> Option<Option<String>> {
         let account = yeda_secrets::provider_account(&b.provider, b.url());
         // A running summary saves renewed sign-ins itself, so the cached copy may be stale.
         if b.auth() == yeda_core::llm::Auth::Oauth {
@@ -3184,9 +3184,9 @@ impl App {
                 _ => "API key",
             };
             let prompt = format!("{what} for provider '{}', used by {}, sent to {}", b.provider, b.profile, b.url());
-            self.secret(&account, &prompt, Retry::Command(command.into())).map(Some)
+            self.secret(&account, &prompt, retry).map(Some)
         } else {
-            self.optional_secret(&account, b.settings.alias.as_deref(), Retry::Command(command.into()))
+            self.optional_secret(&account, b.settings.alias.as_deref(), retry)
         };
         got.map(|key| self.renewed_credential(b, account, key))
     }
@@ -3229,7 +3229,7 @@ impl App {
         } else {
             Vec::new()
         };
-        self.start_discover(llm, prompt, from, command, fresh)
+        self.start_discover(llm, prompt, from, Retry::Command(command.into()), fresh)
     }
 
     fn open_discover(&mut self, llm: Option<&str>) {
@@ -3244,37 +3244,42 @@ impl App {
             self.mode = Mode::Normal;
             return;
         };
-        let fresh = match form.key(k, &self.lib.refs) {
-            Outcome::Stay => return,
+        match form.key(k, &self.lib.refs) {
+            Outcome::Stay => {}
             Outcome::Close => {
                 self.discover_form = None;
                 self.mode = Mode::Normal;
-                return;
             }
-            Outcome::Search { fresh } => fresh,
-        };
+            Outcome::Search { fresh } => self.submit_discover_form(fresh),
+        }
+    }
+
+    /// Starts the search the open form describes. The form stays open until the search has started,
+    /// so a wait for the secret store or a key prompt does not lose what was typed.
+    fn submit_discover_form(&mut self, fresh: bool) {
+        let Some(form) = &self.discover_form else { return };
         let from: Vec<Ref> = form.papers.iter().filter_map(|p| self.lib.get(&p.key).cloned()).collect();
         let (prompt, llm) = (form.text.trim().to_string(), form.llm_name().map(String::from));
         if from.is_empty() && prompt.is_empty() {
             return self.status = "add a paper or write what to look for first".into();
         }
-        let command = if fresh { "discover!" } else { "discover" };
-        match self.start_discover(llm.as_deref(), prompt, from, command, fresh) {
-            Ok(()) => {
+        match self.start_discover(llm.as_deref(), prompt, from, Retry::DiscoverForm { fresh }, fresh) {
+            Ok(()) if self.discover_job.is_some() => {
                 self.discover_form = None;
                 self.mode = Mode::Normal;
             }
+            Ok(()) => {}
             Err(e) => self.status = format!("{e:#}"),
         }
     }
 
     /// Asks the LLM profile `llm`, else the default one, for papers from what is given.
-    fn start_discover(&mut self, llm: Option<&str>, prompt: String, from: Vec<Ref>, command: &str, fresh: bool) -> anyhow::Result<()> {
+    fn start_discover(&mut self, llm: Option<&str>, prompt: String, from: Vec<Ref>, retry: Retry, fresh: bool) -> anyhow::Result<()> {
         if self.discover_job.is_some() {
             anyhow::bail!("already searching");
         }
         let (name, profile) = self.lib.llm_profile(llm)?;
-        let Some(key) = self.llm_key(&profile, command) else { return Ok(()) };
+        let Some(key) = self.llm_key(&profile, retry) else { return Ok(()) };
         let openalex = self.openalex_key();
         let settings = self.lib.web_search.clone();
         // The server is named, since a shared yeda.toml decides where the text goes.
@@ -3414,7 +3419,7 @@ impl App {
         anyhow::ensure!(!request.trim().is_empty(), "usage: :do [--llm <profile>] <request>");
         anyhow::ensure!(self.assist_job.is_none() && self.plan.is_none() && self.plan_queue.is_empty(), "a plan is already pending or running");
         let (name, profile) = self.lib.llm_profile(opts.get("llm").and_then(|v| v.last()).copied())?;
-        let Some(key) = self.llm_key(&profile, command) else { return Ok(()) };
+        let Some(key) = self.llm_key(&profile, Retry::Command(command.into())) else { return Ok(()) };
         let marked = !self.marked.is_empty();
         let targets: Vec<&Ref> = self.targets().into_iter().map(|i| &self.lib.refs[i]).collect();
         let usage: Vec<(String, &str)> = COMMANDS.iter().map(|(u, m)| (u.to_string(), *m)).chain(ACTIONS.iter().map(|(a, m)| (a.to_string(), *m))).collect();
@@ -3610,7 +3615,7 @@ impl App {
         if jobs.is_empty() {
             anyhow::bail!("nothing to fill in '{table_name}' (add ! to regenerate existing cells)");
         }
-        let Some(mut key) = self.llm_key(&profile, command) else { return Ok(()) };
+        let Some(mut key) = self.llm_key(&profile, Retry::Command(command.into())) else { return Ok(()) };
         if !self.confirm_many(&format!("summarize into {table_name}"), jobs.len(), command) {
             return Ok(());
         }
@@ -3859,6 +3864,7 @@ impl App {
         match retry {
             Retry::OpenPdf => self.open_pdf(),
             Retry::Command(text) => self.submit(Prompt::Command, &text),
+            Retry::DiscoverForm { fresh } => self.submit_discover_form(fresh),
             Retry::Secrets => self.open_secrets(),
         }
     }
@@ -5235,6 +5241,21 @@ mod tests {
         assert!(app.web_search.is_none());
         app.on_key_in_mode(KeyCode::Esc.into());
         assert!(matches!(app.mode, super::Mode::Normal));
+    }
+
+    #[test]
+    fn the_discover_form_stays_open_while_its_key_is_read() {
+        let cfg = "[providers.p]\nprotocol = \"chat-completions\"\nbase_url = \"https://x.test/v1\"\nauth = \"api-key\"\n[llm.a]\nprovider = \"p\"\nmodel = \"m\"\n";
+        let lib = yeda_core::library::Library::parse(Some(cfg), None, [], None).unwrap();
+        let mut app = super::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
+        let mut form = crate::discoverform::DiscoverForm::new(&app.lib, &[], None);
+        form.text = "robots".into();
+        app.discover_form = Some(form);
+        app.mode = super::Mode::Discover;
+        app.submit_discover_form(false);
+        assert_eq!(app.discover_form.as_ref().map(|f| f.text.as_str()), Some("robots"));
+        assert!(app.mode == super::Mode::Discover && app.discover_job.is_none());
+        assert_eq!(app.busy(), vec!["secret store"]);
     }
 
     #[test]
