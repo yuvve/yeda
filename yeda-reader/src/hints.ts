@@ -1,6 +1,8 @@
 export interface Hint {
 	key: string;
 	text: string;
+	/** `true` marks the current choice; a string says what state it is in. */
+	status?: boolean | string;
 }
 
 let box: HTMLDivElement | undefined;
@@ -14,11 +16,17 @@ export function showHints(prefix: string, hints: Hint[]) {
 		document.body.append(box);
 		window.addEventListener('pointerdown', hideHints, true);
 	}
-	box.replaceChildren(...hints.map(({ key, text }) => {
+	box.replaceChildren(...hints.map(({ key, text, status }) => {
 		const row = document.createElement('div');
 		const name = Object.assign(document.createElement('b'), { textContent: `${prefix}${key}` });
 		name.style.cssText = 'display:inline-block;min-width:3.5ch;margin-right:1ch';
 		row.append(name, text);
+		if (status !== undefined && status !== false) {
+			const mark = Object.assign(document.createElement('span'), { textContent: status === true ? ' \u25cf' : ` (${status})` });
+			mark.style.cssText = 'opacity:.7';
+			row.append(mark);
+			if (status === true) row.style.fontWeight = 'bold';
+		}
 		return row;
 	}));
 	box.hidden = false;
