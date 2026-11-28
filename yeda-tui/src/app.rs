@@ -248,6 +248,8 @@ pub struct DiffView {
 pub enum Retry {
     OpenPdf,
     Command(String),
+    /// The `:discover` form, still open with what was typed into it.
+    DiscoverForm { fresh: bool },
     /// Back to the `:secrets` menu.
     Secrets,
 }
@@ -398,6 +400,24 @@ struct FetchJob {
     added: Vec<String>,
     failed: Vec<(String, String)>,
 }
+
+/// What to do when the secret store has nothing for an account.
+enum OnMissing {
+    Ask,
+    Continue,
+    Say(String),
+}
+
+/// A read of the secret store that has not answered yet.
+struct SecretLookup {
+    pending: PendingSecret,
+    on_missing: OnMissing,
+    /// Whether the command was already approved, as a plan's steps are.
+    confirmed: bool,
+    rx: Receiver<Result<Option<String>, String>>,
+}
+
+pub const SECRET_WAIT: &str = "waiting for the secret store (unlock it if it asks)…";
 
 struct GraphJob {
     rx: Receiver<citations::Msg>,
@@ -600,6 +620,9 @@ pub struct App {
     /// The next `action` call was confirmed already.
     confirmed: bool,
     discover_job: Option<Receiver<crate::discover::Msg>>,
+    secret_lookup: Option<SecretLookup>,
+    /// Accounts the secret store has nothing for, so an optional key is not looked up again.
+    no_secret: HashSet<String>,
     assist_job: Option<Receiver<Result<(String, yeda_core::llm::Usage), String>>>,
     /// The plan `:do` made, shown until approved or cancelled.
     pub plan: Option<yeda_core::assist::Plan>,
@@ -752,6 +775,8 @@ impl App {
             confirming: None,
             confirmed: false,
             discover_job: None,
+            secret_lookup: None,
+            no_secret: HashSet::new(),
             assist_job: None,
             plan: None,
             plan_queue: Default::default(),
@@ -992,8 +1017,9 @@ impl App {
         if matches!(self.mode, Mode::Normal | Mode::Prompt(Prompt::Command)) {
             self.step = undo::Step { id: self.step.id + 1, label: String::new() };
         }
-        // A key here starts a new command, so earlier picks no longer apply.
-        if matches!(self.mode, Mode::Normal | Mode::Prompt(Prompt::Command)) {
+        // A key here starts a new command, so earlier picks no longer apply, unless one still waits
+        // for the secret store.
+        if matches!(self.mode, Mode::Normal | Mode::Prompt(Prompt::Command)) && self.secret_lookup.is_none() {
             self.pdf_chosen.clear();
         }
         let mode = self.mode;
@@ -3147,11 +3173,9 @@ impl App {
         self.refilter();
     }
 
-    /// `args` is `[table] [llm profile]`; `all` covers every visible reference instead of the selected one.
-    /// `command` is the whole command line, run again once a missing key is entered.
-    /// The API key or OAuth credentials stored for `b`'s provider, else a prompt naming it, after
-    /// which `command` runs again. `None` while prompting.
-    fn llm_key(&mut self, b: &yeda_core::llm::Bound, command: &str) -> Option<Option<String>> {
+    /// The API key or OAuth credentials stored for `b`'s provider, else a prompt naming it. `retry`
+    /// runs once the key is there. `None` while it is being read or asked for.
+    fn llm_key(&mut self, b: &yeda_core::llm::Bound, retry: Retry) -> Option<Option<String>> {
         let account = yeda_secrets::provider_account(&b.provider, b.url());
         // A running summary saves renewed sign-ins itself, so the cached copy may be stale.
         if b.auth() == yeda_core::llm::Auth::Oauth {
@@ -3163,9 +3187,9 @@ impl App {
                 _ => "API key",
             };
             let prompt = format!("{what} for provider '{}', used by {}, sent to {}", b.provider, b.profile, b.url());
-            self.secret(&account, &prompt, Retry::Command(command.into())).map(Some)
+            self.secret(&account, &prompt, retry).map(Some)
         } else {
-            Some(yeda_secrets::get_as(&account, b.settings.alias.as_deref()).ok().flatten())
+            self.optional_secret(&account, b.settings.alias.as_deref(), retry)
         };
         got.map(|key| self.renewed_credential(b, account, key))
     }
@@ -3208,7 +3232,7 @@ impl App {
         } else {
             Vec::new()
         };
-        self.start_discover(llm, prompt, from, command, fresh)
+        self.start_discover(llm, prompt, from, Retry::Command(command.into()), fresh)
     }
 
     fn open_discover(&mut self, llm: Option<&str>) {
@@ -3223,51 +3247,44 @@ impl App {
             self.mode = Mode::Normal;
             return;
         };
-        let fresh = match form.key(k, &self.lib.refs) {
-            Outcome::Stay => return,
+        match form.key(k, &self.lib.refs) {
+            Outcome::Stay => {}
             Outcome::Close => {
                 self.discover_form = None;
                 self.mode = Mode::Normal;
-                return;
             }
-            Outcome::Search { fresh } => fresh,
-        };
+            Outcome::Search { fresh } => self.submit_discover_form(fresh),
+        }
+    }
+
+    /// Starts the search the open form describes. The form stays open until the search has started,
+    /// so a wait for the secret store or a key prompt does not lose what was typed.
+    fn submit_discover_form(&mut self, fresh: bool) {
+        let Some(form) = &self.discover_form else { return };
         let from: Vec<Ref> = form.papers.iter().filter_map(|p| self.lib.get(&p.key).cloned()).collect();
         let (prompt, llm) = (form.text.trim().to_string(), form.llm_name().map(String::from));
         if from.is_empty() && prompt.is_empty() {
             return self.status = "add a paper or write what to look for first".into();
         }
-        let command = if fresh { "discover!" } else { "discover" };
-        match self.start_discover(llm.as_deref(), prompt, from, command, fresh) {
-            Ok(()) => {
+        match self.start_discover(llm.as_deref(), prompt, from, Retry::DiscoverForm { fresh }, fresh) {
+            Ok(()) if self.discover_job.is_some() => {
                 self.discover_form = None;
                 self.mode = Mode::Normal;
             }
+            Ok(()) => {}
             Err(e) => self.status = format!("{e:#}"),
         }
     }
 
     /// Asks the LLM profile `llm`, else the default one, for papers from what is given.
-    fn start_discover(&mut self, llm: Option<&str>, prompt: String, from: Vec<Ref>, command: &str, fresh: bool) -> anyhow::Result<()> {
+    fn start_discover(&mut self, llm: Option<&str>, prompt: String, from: Vec<Ref>, retry: Retry, fresh: bool) -> anyhow::Result<()> {
         if self.discover_job.is_some() {
             anyhow::bail!("already searching");
         }
         let (name, profile) = self.lib.llm_profile(llm)?;
-        let Some(key) = self.llm_key(&profile, command) else { return Ok(()) };
+        let Some(key) = self.llm_key(&profile, retry) else { return Ok(()) };
         let openalex = self.openalex_key();
         let settings = self.lib.web_search.clone();
-        let mut keys = HashMap::new();
-        for (provider, account) in [
-            (yeda_core::web_search::Provider::Keenable, yeda_secrets::KEENABLE),
-            (yeda_core::web_search::Provider::Exa, yeda_secrets::EXA),
-            (yeda_core::web_search::Provider::Parallel, yeda_secrets::PARALLEL),
-            (yeda_core::web_search::Provider::Firecrawl, yeda_secrets::FIRECRAWL),
-        ] {
-            if let Ok(Some(k)) = yeda_secrets::get(account) {
-                keys.insert(provider, k);
-            }
-        }
-        keys.extend(crate::websearch::searxng_login(&settings));
         // The server is named, since a shared yeda.toml decides where the text goes.
         let server = profile.url().to_string();
         let plural = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
@@ -3279,7 +3296,7 @@ impl App {
             used.push("a description".into());
         }
         self.status = format!("asking {name} at {server} with {}…", used.join(", "));
-        self.discover_job = Some(crate::discover::spawn(crate::discover::Input { profile, key, prompt, from, openalex_key: openalex, settings, keys, cache: self.lib.cache.clone(), fresh }));
+        self.discover_job = Some(crate::discover::spawn(crate::discover::Input { profile, key, prompt, from, openalex_key: openalex, settings, keys: HashMap::new(), cache: self.lib.cache.clone(), fresh }));
         Ok(())
     }
 
@@ -3405,7 +3422,7 @@ impl App {
         anyhow::ensure!(!request.trim().is_empty(), "usage: :do [--llm <profile>] <request>");
         anyhow::ensure!(self.assist_job.is_none() && self.plan.is_none() && self.plan_queue.is_empty(), "a plan is already pending or running");
         let (name, profile) = self.lib.llm_profile(opts.get("llm").and_then(|v| v.last()).copied())?;
-        let Some(key) = self.llm_key(&profile, command) else { return Ok(()) };
+        let Some(key) = self.llm_key(&profile, Retry::Command(command.into())) else { return Ok(()) };
         let marked = !self.marked.is_empty();
         let targets: Vec<&Ref> = self.targets().into_iter().map(|i| &self.lib.refs[i]).collect();
         let usage: Vec<(String, &str)> = COMMANDS.iter().map(|(u, m)| (u.to_string(), *m)).chain(ACTIONS.iter().map(|(a, m)| (a.to_string(), *m))).collect();
@@ -3601,7 +3618,7 @@ impl App {
         if jobs.is_empty() {
             anyhow::bail!("nothing to fill in '{table_name}' (add ! to regenerate existing cells)");
         }
-        let Some(mut key) = self.llm_key(&profile, command) else { return Ok(()) };
+        let Some(mut key) = self.llm_key(&profile, Retry::Command(command.into())) else { return Ok(()) };
         if !self.confirm_many(&format!("summarize into {table_name}"), jobs.len(), command) {
             return Ok(());
         }
@@ -3641,6 +3658,7 @@ impl App {
     pub fn busy(&self) -> Vec<&'static str> {
         [
             (self.discover_job.is_some(), "discover"),
+            (self.secret_lookup.is_some(), "secret store"),
             (self.assist_job.is_some(), "plan"),
             (self.summarizer.is_some(), "summarize"),
             (self.fetch_job.is_some(), "fetch"),
@@ -3736,19 +3754,79 @@ impl App {
             return Some(s.clone());
         }
         if !self.rejected.contains(account) {
-            match yeda_secrets::stored(account) {
-                Ok(Some(s)) => {
-                    self.secrets.insert(account.into(), s.clone());
-                    return Some(s);
-                }
-                Ok(None) => {}
-                Err(e) => self.status = format!("{e:#}; "),
-            }
+            self.start_secret_lookup(PendingSecret { account: account.into(), label: label.into(), retry }, OnMissing::Ask);
+            return None;
         }
-        self.asking = Some(PendingSecret { account: account.into(), label: label.into(), retry });
+        self.ask_secret(PendingSecret { account: account.into(), label: label.into(), retry });
+        None
+    }
+
+    /// An optional secret, such as a key a provider may or may not have: `Some(None)` once the
+    /// secret store is known to have none. `None` while it is being read.
+    fn optional_secret(&mut self, account: &str, alias: Option<&str>, retry: Retry) -> Option<Option<String>> {
+        if let Some(s) = yeda_secrets::from_env(account, alias) {
+            return Some(Some(s));
+        }
+        if let Some(s) = self.secrets.get(account) {
+            return Some(Some(s.clone()));
+        }
+        if self.no_secret.contains(account) {
+            return Some(None);
+        }
+        self.start_secret_lookup(PendingSecret { account: account.into(), label: String::new(), retry }, OnMissing::Continue);
+        None
+    }
+
+    fn ask_secret(&mut self, pending: PendingSecret) {
+        self.asking = Some(pending);
         self.input.clear();
         self.mode = Mode::Prompt(Prompt::Secret);
-        None
+    }
+
+    /// Reads the secret store in the background: it can wait on an unlock prompt, and the event loop must keep drawing meanwhile.
+    fn start_secret_lookup(&mut self, pending: PendingSecret, on_missing: OnMissing) {
+        if self.secret_lookup.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let account = pending.account.clone();
+            std::thread::spawn(move || drop(tx.send(yeda_secrets::stored(&account).map_err(|e| format!("{e:#}")))));
+            self.secret_lookup = Some(SecretLookup { pending, on_missing, confirmed: self.confirmed, rx });
+        }
+        self.status = SECRET_WAIT.into();
+    }
+
+    /// Continues what waited for the secret store; called from the event loop.
+    pub fn poll_secret(&mut self) {
+        let Some(lookup) = &self.secret_lookup else { return };
+        let found = match lookup.rx.try_recv() {
+            Ok(found) => found,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("the secret store did not answer".into()),
+        };
+        let SecretLookup { pending, on_missing, confirmed, .. } = self.secret_lookup.take().unwrap();
+        match (found, on_missing) {
+            (Ok(Some(secret)), _) => {
+                self.secrets.insert(pending.account, secret);
+                self.retry_confirmed(pending.retry, confirmed);
+            }
+            (Ok(None), OnMissing::Ask) => self.ask_secret(pending),
+            (Err(e), OnMissing::Ask) => {
+                self.status = format!("{e}; ");
+                self.ask_secret(pending);
+            }
+            (Ok(None) | Err(_), OnMissing::Continue) => {
+                self.no_secret.insert(pending.account);
+                self.retry_confirmed(pending.retry, confirmed);
+            }
+            (Ok(None), OnMissing::Say(said)) => self.status = said,
+            (Err(e), OnMissing::Say(_)) => self.status = e,
+        }
+    }
+
+    /// Runs `retry` with the approval the command had when it started waiting, such as a plan step's.
+    fn retry_confirmed(&mut self, retry: Retry, confirmed: bool) {
+        self.confirmed = confirmed;
+        self.retry(retry);
+        self.confirmed = false;
     }
 
     /// The alias of the provider or WebDAV location whose secret is `account`.
@@ -3768,17 +3846,13 @@ impl App {
         if let Some(s) = yeda_secrets::from_env(&account, None).or_else(|| self.secrets.get(&account).cloned()) {
             return Some(s);
         }
-        match yeda_secrets::stored(&account) {
-            Ok(Some(s)) if !self.rejected.contains(&account) => Some(s),
-            Ok(_) => {
-                self.status = format!("{name} is not signed in to {}; run :setup storage", remote.label());
-                None
-            }
-            Err(e) => {
-                self.status = format!("{e:#}");
-                None
-            }
+        let said = format!("{name} is not signed in to {}; run :setup storage", remote.label());
+        if self.rejected.contains(&account) {
+            self.status = said;
+            return None;
         }
+        self.start_secret_lookup(PendingSecret { account, label: String::new(), retry }, OnMissing::Say(said));
+        None
     }
 
     /// What to tell the user when the server turned down the secret of `account`. An environment
@@ -3800,6 +3874,7 @@ impl App {
         match retry {
             Retry::OpenPdf => self.open_pdf(),
             Retry::Command(text) => self.submit(Prompt::Command, &text),
+            Retry::DiscoverForm { fresh } => self.submit_discover_form(fresh),
             Retry::Secrets => self.open_secrets(),
         }
     }
@@ -5122,6 +5197,47 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_read_leaves_the_event_loop_free_and_then_asks() {
+        let mut app = plain_app();
+        assert!(app.secret("provider:test:https://example.test", "API key", super::Retry::Command("help".into())).is_none());
+        assert!(app.mode == super::Mode::Normal);
+        assert_eq!((app.status.as_str(), app.busy()), (super::SECRET_WAIT, vec!["secret store"]));
+        for _ in 0..200 {
+            app.poll_secret();
+            if app.mode != super::Mode::Normal {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(matches!(app.mode, super::Mode::Prompt(super::Prompt::Secret)) && app.busy().is_empty());
+    }
+
+    #[test]
+    fn a_secret_that_arrives_is_kept_and_the_command_runs_again() {
+        let mut app = plain_app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(Some("k".to_string()))).unwrap();
+        let pending = super::PendingSecret { account: "acct".into(), label: String::new(), retry: super::Retry::Command("search zzz".into()) };
+        app.secret_lookup = Some(super::SecretLookup { pending, on_missing: super::OnMissing::Ask, confirmed: false, rx });
+        app.poll_secret();
+        assert_eq!(app.secrets.get("acct").map(String::as_str), Some("k"));
+        assert_eq!(app.query, "zzz");
+        assert!(app.busy().is_empty());
+    }
+
+    #[test]
+    fn a_missing_optional_secret_is_remembered_and_the_command_runs_without_it() {
+        let mut app = plain_app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(None)).unwrap();
+        let pending = super::PendingSecret { account: "acct".into(), label: String::new(), retry: super::Retry::Command("search zzz".into()) };
+        app.secret_lookup = Some(super::SecretLookup { pending, on_missing: super::OnMissing::Continue, confirmed: false, rx });
+        app.poll_secret();
+        assert_eq!(app.optional_secret("acct", None, super::Retry::Command("help".into())), Some(None));
+        assert_eq!(app.query, "zzz");
+    }
+
+    #[test]
     fn web_search_escape_returns_to_the_setup_menu_selection() {
         let mut app = plain_app();
         app.submit(super::Prompt::Command, "setup");
@@ -5135,6 +5251,21 @@ mod tests {
         assert!(app.web_search.is_none());
         app.on_key_in_mode(KeyCode::Esc.into());
         assert!(matches!(app.mode, super::Mode::Normal));
+    }
+
+    #[test]
+    fn the_discover_form_stays_open_while_its_key_is_read() {
+        let cfg = "[providers.p]\nprotocol = \"chat-completions\"\nbase_url = \"https://x.test/v1\"\nauth = \"api-key\"\n[llm.a]\nprovider = \"p\"\nmodel = \"m\"\n";
+        let lib = yeda_core::library::Library::parse(Some(cfg), None, [], None).unwrap();
+        let mut app = super::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
+        let mut form = crate::discoverform::DiscoverForm::new(&app.lib, &[], None);
+        form.text = "robots".into();
+        app.discover_form = Some(form);
+        app.mode = super::Mode::Discover;
+        app.submit_discover_form(false);
+        assert_eq!(app.discover_form.as_ref().map(|f| f.text.as_str()), Some("robots"));
+        assert!(app.mode == super::Mode::Discover && app.discover_job.is_none());
+        assert_eq!(app.busy(), vec!["secret store"]);
     }
 
     #[test]
