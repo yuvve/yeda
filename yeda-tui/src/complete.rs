@@ -48,6 +48,7 @@ fn options(lib: &Library, head: &str) -> Vec<String> {
     let mut options = match (command.trim_end_matches('!'), args.len()) {
         ("summarize", 0) | ("export", 0) => tables(),
         ("summarize", 1) => vec!["--llm".into()],
+        ("critic", _) => vec!["--llm".into()],
         ("discover", _) => ["--like", "--llm"].map(String::from).to_vec(),
         ("tag", _) => lib.refs.iter().flat_map(|r| r.tags.iter().cloned()).collect(),
         ("table", 0) => [tables(), vec!["close".into(), "rename".into()]].concat(),
