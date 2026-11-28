@@ -412,6 +412,8 @@ enum OnMissing {
 struct SecretLookup {
     pending: PendingSecret,
     on_missing: OnMissing,
+    /// Whether the command was already approved, as a plan's steps are.
+    confirmed: bool,
     rx: Receiver<Result<Option<String>, String>>,
 }
 
@@ -1015,8 +1017,9 @@ impl App {
         if matches!(self.mode, Mode::Normal | Mode::Prompt(Prompt::Command)) {
             self.step = undo::Step { id: self.step.id + 1, label: String::new() };
         }
-        // A key here starts a new command, so earlier picks no longer apply.
-        if matches!(self.mode, Mode::Normal | Mode::Prompt(Prompt::Command)) {
+        // A key here starts a new command, so earlier picks no longer apply, unless one still waits
+        // for the secret store.
+        if matches!(self.mode, Mode::Normal | Mode::Prompt(Prompt::Command)) && self.secret_lookup.is_none() {
             self.pdf_chosen.clear();
         }
         let mode = self.mode;
@@ -3786,7 +3789,7 @@ impl App {
             let (tx, rx) = mpsc::channel();
             let account = pending.account.clone();
             std::thread::spawn(move || drop(tx.send(yeda_secrets::stored(&account).map_err(|e| format!("{e:#}")))));
-            self.secret_lookup = Some(SecretLookup { pending, on_missing, rx });
+            self.secret_lookup = Some(SecretLookup { pending, on_missing, confirmed: self.confirmed, rx });
         }
         self.status = SECRET_WAIT.into();
     }
@@ -3799,11 +3802,11 @@ impl App {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err("the secret store did not answer".into()),
         };
-        let SecretLookup { pending, on_missing, .. } = self.secret_lookup.take().unwrap();
+        let SecretLookup { pending, on_missing, confirmed, .. } = self.secret_lookup.take().unwrap();
         match (found, on_missing) {
             (Ok(Some(secret)), _) => {
                 self.secrets.insert(pending.account, secret);
-                self.retry(pending.retry);
+                self.retry_confirmed(pending.retry, confirmed);
             }
             (Ok(None), OnMissing::Ask) => self.ask_secret(pending),
             (Err(e), OnMissing::Ask) => {
@@ -3812,11 +3815,18 @@ impl App {
             }
             (Ok(None) | Err(_), OnMissing::Continue) => {
                 self.no_secret.insert(pending.account);
-                self.retry(pending.retry);
+                self.retry_confirmed(pending.retry, confirmed);
             }
             (Ok(None), OnMissing::Say(said)) => self.status = said,
             (Err(e), OnMissing::Say(_)) => self.status = e,
         }
+    }
+
+    /// Runs `retry` with the approval the command had when it started waiting, such as a plan step's.
+    fn retry_confirmed(&mut self, retry: Retry, confirmed: bool) {
+        self.confirmed = confirmed;
+        self.retry(retry);
+        self.confirmed = false;
     }
 
     /// The alias of the provider or WebDAV location whose secret is `account`.
@@ -5208,7 +5218,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(Ok(Some("k".to_string()))).unwrap();
         let pending = super::PendingSecret { account: "acct".into(), label: String::new(), retry: super::Retry::Command("search zzz".into()) };
-        app.secret_lookup = Some(super::SecretLookup { pending, on_missing: super::OnMissing::Ask, rx });
+        app.secret_lookup = Some(super::SecretLookup { pending, on_missing: super::OnMissing::Ask, confirmed: false, rx });
         app.poll_secret();
         assert_eq!(app.secrets.get("acct").map(String::as_str), Some("k"));
         assert_eq!(app.query, "zzz");
@@ -5221,7 +5231,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(Ok(None)).unwrap();
         let pending = super::PendingSecret { account: "acct".into(), label: String::new(), retry: super::Retry::Command("search zzz".into()) };
-        app.secret_lookup = Some(super::SecretLookup { pending, on_missing: super::OnMissing::Continue, rx });
+        app.secret_lookup = Some(super::SecretLookup { pending, on_missing: super::OnMissing::Continue, confirmed: false, rx });
         app.poll_secret();
         assert_eq!(app.optional_secret("acct", None, super::Retry::Command("help".into())), Some(None));
         assert_eq!(app.query, "zzz");
