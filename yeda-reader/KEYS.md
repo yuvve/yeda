@@ -32,6 +32,8 @@ Generated from `src/vim.ts`; do not edit.
 | `o` | Visual: other end of the selection; area: other corner |
 | `og` | Jump to a section |
 | `ag` | Jump to an annotation |
+| `ta` | Hide or show your annotations |
+| `tc` | Hide or show the critic's annotations (:critic in yeda) |
 | `Nt` | Tool N (highlight, underline, note, text, image, ink, eraser); with a selection, highlight or underline it; in caret mode, a note, text box or image area at the caret |
 | `Nc` | Colour N (yellow, red, green, blue, purple, magenta, orange, gray) for the selected annotations, else for the tools |
 | `Enter` | Area: save the image annotation |

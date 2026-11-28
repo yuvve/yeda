@@ -1,5 +1,6 @@
 import { createCursor } from './cursor';
 import type { FindState, PdfView } from './cursor';
+import type { Annotation } from './annotations';
 import { showHelp } from './help';
 import { JumpReader, showAnnotations, showToc, stepSection } from './jump';
 import { showTagPrompt } from './tags';
@@ -41,6 +42,8 @@ export interface VimReader extends JumpReader {
 	setSelectedAnnotations(ids: string[], triggeredFromView?: boolean, event?: {
 		shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; key?: string;
 	}): void;
+	setAnnotations(annotations: Annotation[]): void;
+	unsetAnnotations(ids: string[]): void;
 	deleteAnnotations(ids: string[]): void;
 	copy(): void;
 	focusView(): void;
@@ -117,6 +120,8 @@ function setColour(reader: VimReader, n: number) {
 export function installVim(getReader: () => VimReader | undefined, toggleColumns: () => void, close: () => void) {
 	let pending: string[] = [];
 	let count = '';
+	let critic: Annotation[] = [];
+	let criticShown = true;
 
 	const editComment = (reader: VimReader) => {
 		const [id] = reader._state.selectedAnnotationIDs;
@@ -196,6 +201,27 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 		container?.scrollBy({ top: direction * 0.5 * container.clientHeight });
 	};
 
+	let hiddenUser: Annotation[] | undefined;
+
+	const toggleCritic = (reader: VimReader) => {
+		if (!critic.length) return;
+		if (criticShown) reader.unsetAnnotations(critic.map(a => a.id));
+		else reader.setAnnotations(critic);
+		criticShown = !criticShown;
+	};
+
+	const toggleUser = (reader: VimReader) => {
+		if (hiddenUser) {
+			reader.setAnnotations(hiddenUser);
+			hiddenUser = undefined;
+			return;
+		}
+		const own = (reader._state.annotations as unknown as Annotation[]).filter(a => a.source !== 'critic');
+		if (!own.length) return;
+		hiddenUser = own;
+		reader.unsetAnnotations(own.map(a => a.id));
+	};
+
 	const table: Binding[] = [
 		{ keys: ['v'], help: 'Caret mode; again: select from the caret (visual); again: back to the caret', run: () => cursor.toggleVisual() },
 		{ keys: ['h'], help: 'Caret: previous character', run: move('h') },
@@ -239,6 +265,8 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 		} },
 		{ keys: ['o', 'g'], help: 'Jump to a section', run: r => showToc(r) },
 		{ keys: ['a', 'g'], help: 'Jump to an annotation', run: r => showAnnotations(r) },
+		{ keys: ['t', 'a'], help: 'Hide or show your annotations', run: toggleUser },
+		{ keys: ['t', 'c'], help: 'Hide or show the critic\'s annotations (:critic in yeda)', run: toggleCritic },
 		{ label: 'Nt', help: 'Tool N (highlight, underline, note, text, image, ink, eraser); with a selection, highlight or underline it; in caret mode, a note, text box or image area at the caret' },
 		{ label: 'Nc', help: 'Colour N (yellow, red, green, blue, purple, magenta, orange, gray) for the selected annotations, else for the tools' },
 		{ keys: ['Enter'], help: 'Area: save the image annotation', run: () => cursor.areaKey('Enter', 1) },
@@ -306,7 +334,7 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 				reader.navigate({ pageIndex: n - 1 });
 				return true;
 			}
-			if (key === 't') {
+			if (key === 't' && n) {
 				const type = TOOLS[n - 1];
 				if (type) applyTool(reader, type);
 				return true;
@@ -347,7 +375,8 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 	};
 	window.addEventListener('keydown', consume, true);
 
-	return (reader: VimReader) => {
+	return (reader: VimReader, annotations: Annotation[]) => {
+		critic = annotations;
 		const view = reader._primaryView;
 		if (view) {
 			// The PDF view can consume keys such as Escape before forwarding them to the reader.
