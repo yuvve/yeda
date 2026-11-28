@@ -63,7 +63,7 @@ export interface Binding {
 }
 
 const COLOUR_TOOLS = ['highlight', 'underline', 'note', 'text', 'image'];
-const HINTED = new Set(['g', 'z', 't', 'C']);
+const HINTED = new Set(['d', 'g', 'z', 't', 'C']);
 const KEEP: Record<string, true> = {
 	v: true, h: true, j: true, k: true, l: true, w: true, b: true, e: true, 0: true, $: true,
 	n: true, N: true, y: true, o: true, Escape: true, Enter: true, J: true, K: true, ' ': true,
@@ -326,7 +326,7 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 		{ keys: ['['], help: 'Select the previous annotation', run: r => selectAnnotation(r, -1) },
 		{ keys: [')'], help: 'Jump to the next section', run: r => sectionStep(r, 1) },
 		{ keys: ['('], help: 'Jump to the previous section', run: r => sectionStep(r, -1) },
-		{ keys: ['d', 'd'], help: 'Delete the selected annotation', run: r => r.deleteAnnotations(r._state.selectedAnnotationIDs) },
+		{ keys: ['d', 'd'], hint: 'delete the selected annotation', help: 'Delete the selected annotation', run: r => r.deleteAnnotations(r._state.selectedAnnotationIDs) },
 		{ keys: ['c'], help: 'Edit the selected annotation\'s comment', run: r => editComment(r) },
 		{ keys: ['T'], help: 'Edit the selected annotation\'s tags', run: r => {
 			const ids = r._state.selectedAnnotationIDs;
