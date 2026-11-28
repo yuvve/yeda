@@ -95,13 +95,22 @@ fn run(req: Request, tx: &Sender<Msg>) {
         return;
     }
     // The proxies are named, since a shared yeda.toml decides where the window logs in.
-    let through = match req.settings.proxies.iter().map(|p| fulltext::proxy_host(p).unwrap_or_else(|| p.clone())).collect::<Vec<_>>() {
+    let proxies = match req.settings.proxy_urls() {
+        Ok(p) => p,
+        Err(e) => {
+            for item in browser {
+                send(Msg::Failed { key: item.key.clone(), reason: format!("{e:#}") });
+            }
+            return;
+        }
+    };
+    let through = match proxies.iter().map(|p| fulltext::proxy_host(p).unwrap_or_else(|| p.clone())).collect::<Vec<_>>() {
         hosts if hosts.is_empty() => String::new(),
         hosts => format!(" through {}", hosts.join(", ")),
     };
     send(Msg::Progress(format!("fetch: {} papers need the browser window{through}…", browser.len())));
     let mut pending: HashSet<String> = browser.iter().map(|i| i.key.clone()).collect();
-    if let Err(e) = in_browser(&req, &browser, &mut pending, &send) {
+    if let Err(e) = in_browser(&req, &proxies, &browser, &mut pending, &send) {
         for key in &pending {
             send(Msg::Failed { key: key.clone(), reason: format!("fetch window: {e:#}") });
         }
@@ -113,12 +122,12 @@ fn run(req: Request, tx: &Sender<Msg>) {
 }
 
 /// Runs `yeda fetch-window` with the papers and relays what it reports.
-fn in_browser(req: &Request, items: &[&Item], pending: &mut HashSet<String>, send: &dyn Fn(Msg)) -> anyhow::Result<()> {
+fn in_browser(req: &Request, proxies: &[String], items: &[&Item], pending: &mut HashSet<String>, send: &dyn Fn(Msg)) -> anyhow::Result<()> {
     let papers: Vec<_> = items
         .iter()
         .map(|i| serde_json::json!({ "key": i.key, "doi": i.doi, "file": i.file }))
         .collect();
-    let job = serde_json::json!({ "downloads": req.downloads, "settings": req.settings, "papers": papers });
+    let job = serde_json::json!({ "downloads": req.downloads, "settings": req.settings, "proxies": proxies, "papers": papers });
     let mut child = Command::new(std::env::current_exe()?)
         .arg("fetch-window")
         .stdin(Stdio::piped())

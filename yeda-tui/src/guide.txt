@@ -183,10 +183,11 @@ FETCHING PDFS  ( :fetch [location] )
 
     [fulltext]
     location = "papers"                                  # where PDFs go
-    proxies = ["https://proxy.example.edu/login?url={url}"]  # in order
-
-  :setup proxy sets the proxies in a form.
+    proxies = ["ltu", "https://proxy.example.edu/login?url={url}"]  # in order
     # downloads = "~/yeda-downloads"   the window's own download folder
+
+  A proxy is a preset's name (ltu) or its URL with {url} where the paper's
+  address goes. :setup proxy sets the proxies in a form.
 
 THE COMMAND LINE  ( : )
 

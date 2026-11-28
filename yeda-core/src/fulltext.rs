@@ -1,16 +1,18 @@
 //! Finding a reference's PDF: candidate URLs, the library proxy, and checking a download is the paper.
 
 use crate::library::Ref;
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 /// `[fulltext]` in yeda.toml.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Library proxies, tried in order, each with `{url}` for the address to open through it.
+    /// Library proxies, tried in order: a preset's name, or a URL with `{url}` for the address to open through it.
     pub proxies: Vec<String>,
     /// The `[locations]` entry fetched PDFs are attached to.
     pub location: Option<String>,
@@ -18,6 +20,34 @@ pub struct Settings {
     pub downloads: Option<PathBuf>,
     /// DOI prefix → PDF URL template with `{doi}`, added to `PATTERNS`.
     pub patterns: BTreeMap<String, String>,
+}
+
+impl Settings {
+    /// `proxies` as URLs with `{url}`.
+    pub fn proxy_urls(&self) -> Result<Vec<String>> {
+        self.proxies.iter().map(|p| proxy_url(p)).collect()
+    }
+}
+
+const PROXY_PRESETS: &str = include_str!("proxies.toml");
+
+fn proxy_presets() -> &'static BTreeMap<String, String> {
+    static PARSED: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| toml::from_str(PROXY_PRESETS).expect("proxies.toml is valid, which a test checks"));
+    &PARSED
+}
+
+/// The preset proxies' names, sorted.
+pub fn proxy_preset_names() -> impl Iterator<Item = &'static str> {
+    proxy_presets().keys().map(String::as_str)
+}
+
+/// The URL a `proxies` entry stands for. You log in to the proxy in the fetch window, so its URL must be https.
+pub fn proxy_url(entry: &str) -> Result<String> {
+    if !entry.contains("{url}") {
+        return proxy_presets().get(entry).cloned().with_context(|| format!("no proxy '{entry}'; the presets are {}, or give a URL with {{url}} where the paper's address goes", proxy_preset_names().collect::<Vec<_>>().join(", ")));
+    }
+    crate::require_https(entry)?;
+    Ok(entry.to_string())
 }
 
 /// Publishers whose PDF sits at a URL built from the DOI.
@@ -352,5 +382,18 @@ mod tests {
         assert!(is_pdf(b"\n%PDF-1.7"));
         let r = Ref { authors: vec!["Smith, J.".into()], year: Some(2020), title: "A: B/C?".into(), ..r };
         assert_eq!(file_name(&r), "Smith - 2020 - A B C.pdf");
+    }
+
+    #[test]
+    fn resolves_proxy_entries() {
+        for name in proxy_preset_names() {
+            let url = proxy_url(name).unwrap();
+            assert!(url.starts_with("https://") && url.contains("{url}"), "{name}");
+        }
+        assert_eq!(proxy_url("ltu").unwrap(), "https://proxy.lib.ltu.se/login?url={url}");
+        assert_eq!(proxy_url("https://p.example.edu/login?url={url}").unwrap(), "https://p.example.edu/login?url={url}");
+        assert!(proxy_url("nowhere").unwrap_err().to_string().contains("ltu"));
+        assert!(proxy_url("http://p.example.edu/?url={url}").is_err());
+        assert!(proxy_url("https://p.example.edu/").is_err());
     }
 }

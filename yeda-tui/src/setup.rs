@@ -285,7 +285,7 @@ impl SetupForm {
                 let describe = self.shown.iter().map(|c| (c.clone(), "what the LLM puts in this column; optional"));
                 return head.into_iter().chain(describe).collect();
             }
-            Kind::Proxy => &[("Proxies", "tried in order, separated by spaces; {url} is where the paper's address goes")],
+            Kind::Proxy => &[("Proxies", "tried in order, separated by spaces; a preset's name, or a URL with {url} where the paper's address goes")],
             Kind::Provider => {
                 let token = match auth_of(&self.values[4]) {
                     Auth::None => "none: this server takes no key",
@@ -520,11 +520,7 @@ impl SetupForm {
             Kind::Proxy => {
                 let proxies: Vec<&str> = v[0].split_whitespace().collect();
                 for p in &proxies {
-                    // You log in to the proxy in the fetch window: that password must not go in the clear either.
-                    yeda_core::require_https(p)?;
-                    if !p.contains("{url}") {
-                        bail!("{p}: a proxy has {{url}} where the paper's address goes");
-                    }
+                    yeda_core::fulltext::proxy_url(p)?;
                 }
                 if !proxies.is_empty() {
                     t.insert("proxies".into(), proxies.into());
@@ -1053,10 +1049,10 @@ mod tests {
 
         let mut f = SetupForm::new(Kind::Proxy, "", &lib);
         assert!(f.section().unwrap().0.is_empty());
-        f.values[0] = "https://p.example.edu/login?url={url} https://q.example.edu/".into();
-        assert!(f.section().unwrap_err().to_string().starts_with("https://q."));
-        f.values[0] = "https://p.example.edu/login?url={url}".into();
-        assert_eq!(f.section().unwrap().0["proxies"].as_array().unwrap().len(), 1);
+        f.values[0] = "ltu https://q.example.edu/".into();
+        assert!(f.section().unwrap_err().to_string().starts_with("no proxy 'https://q."));
+        f.values[0] = "ltu https://p.example.edu/login?url={url}".into();
+        assert_eq!(f.section().unwrap().0["proxies"].as_array().unwrap().len(), 2);
     }
 
     #[test]

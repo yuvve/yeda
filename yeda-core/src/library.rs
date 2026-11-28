@@ -360,6 +360,7 @@ impl Library {
         for (name, p) in &lib.providers {
             p.check().with_context(|| format!("providers.{name}"))?;
         }
+        lib.fulltext.proxy_urls().context("fulltext.proxies")?;
         crate::check_aliases(lib.providers.iter().map(|(n, p)| (n.as_str(), p.url(), p.alias.as_deref()))).context("providers")?;
         let dav_aliases = lib.remotes.iter().filter_map(|(n, r)| match r {
             Remote::Webdav(d) => Some((n.as_str(), d.url.as_str(), d.alias.as_deref())),
