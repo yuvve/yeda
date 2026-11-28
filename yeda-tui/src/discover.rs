@@ -69,10 +69,12 @@ pub struct Input {
 }
 
 /// Runs the pipeline in the background, reporting the queries while it searches.
-pub fn spawn(input: Input) -> Receiver<Msg> {
+pub fn spawn(mut input: Input) -> Receiver<Msg> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let progress = tx.clone();
+        let _ = progress.send(Msg::Progress(crate::app::SECRET_WAIT.into()));
+        input.keys = crate::websearch::provider_keys(&input.settings);
         let result = run(&input, &|line| drop(progress.send(Msg::Progress(line))));
         let _ = tx.send(Msg::Done(result));
     });

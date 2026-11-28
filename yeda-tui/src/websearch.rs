@@ -216,6 +216,19 @@ pub fn searxng_login(settings: &yeda_core::web_search::Settings) -> Option<(Prov
     Some((Provider::Searxng, login))
 }
 
+/// Every stored provider key and the SearXNG login. Each read can wait on the secret store's
+/// unlock prompt, so call this from a worker thread.
+pub fn provider_keys(settings: &yeda_core::web_search::Settings) -> std::collections::HashMap<Provider, String> {
+    let mut keys = std::collections::HashMap::new();
+    for provider in [Provider::Keenable, Provider::Exa, Provider::Parallel, Provider::Firecrawl] {
+        if let Ok(Some(key)) = yeda_secrets::get(account(provider)) {
+            keys.insert(provider, key);
+        }
+    }
+    keys.extend(searxng_login(settings));
+    keys
+}
+
 /// The provider whose key is kept under `account`, if any.
 pub fn provider_of_account(account: &str) -> Option<Provider> {
     [Provider::Keenable, Provider::Exa, Provider::Parallel, Provider::Firecrawl].into_iter().find(|p| self::account(*p) == account)
