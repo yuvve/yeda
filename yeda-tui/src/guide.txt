@@ -321,7 +321,7 @@ THE READER  ( o, yeda read )
     hjkl HJKL o Enter      move the area corner (larger steps with capitals),
                            swap corners, save
     6t 7t                  ink and eraser tools (mouse or pen)
-    ]a [a                  next / previous annotation
+    [ ]  ( )               previous / next annotation, previous / next section
     dd c T                 delete / edit comment / edit tags
     1c-8c                  yellow, red, green, blue, purple, magenta, orange,
                            gray for the selected annotations or tools

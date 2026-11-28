@@ -1,7 +1,7 @@
 import { createCursor } from './cursor';
 import type { FindState, PdfView } from './cursor';
 import { showHelp } from './help';
-import { JumpReader, showAnnotations, showToc } from './jump';
+import { JumpReader, showAnnotations, showToc, stepSection } from './jump';
 import { showTagPrompt } from './tags';
 import type { Tag } from './tags';
 
@@ -86,6 +86,11 @@ function selectAnnotation(reader: VimReader, direction: 1 | -1) {
 			? annotations.find(a => a.position.pageIndex >= page - 1)
 			: annotations.reverse().find(a => a.position.pageIndex <= page - 1);
 	if (next) reader.setSelectedAnnotations([next.id], false, NO_MODIFIERS);
+}
+
+function sectionStep(reader: VimReader, direction: 1 | -1) {
+	const pdf = reader._primaryView?._iframeWindow?.PDFViewerApplication.pdfViewer;
+	if (pdf) void stepSection(reader, pdf.currentPageNumber - 1, () => pdf.currentPageNumber - 1, direction);
 }
 
 function setColour(reader: VimReader, n: number) {
@@ -248,8 +253,10 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 			},
 		},
 		// The generated key table treats a literal closing bracket as the end of the key array.
-		{ keys: ['\u005d', 'a'], help: 'Select the next annotation', run: r => selectAnnotation(r, 1) },
-		{ keys: ['[', 'a'], help: 'Select the previous annotation', run: r => selectAnnotation(r, -1) },
+		{ keys: ['\u005d'], help: 'Select the next annotation', run: r => selectAnnotation(r, 1) },
+		{ keys: ['['], help: 'Select the previous annotation', run: r => selectAnnotation(r, -1) },
+		{ keys: [')'], help: 'Jump to the next section', run: r => sectionStep(r, 1) },
+		{ keys: ['('], help: 'Jump to the previous section', run: r => sectionStep(r, -1) },
 		{ keys: ['d', 'd'], help: 'Delete the selected annotation', run: r => r.deleteAnnotations(r._state.selectedAnnotationIDs) },
 		{ keys: ['c'], help: 'Edit the selected annotation\'s comment', run: r => editComment(r) },
 		{ keys: ['T'], help: 'Edit the selected annotation\'s tags', run: r => {

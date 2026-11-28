@@ -36,8 +36,10 @@ Generated from `src/vim.ts`; do not edit.
 | `Nc` | Colour N (yellow, red, green, blue, purple, magenta, orange, gray) for the selected annotations, else for the tools |
 | `Enter` | Area: save the image annotation |
 | `Escape` | Leave area, visual or caret mode, else back to selection |
-| `]a` | Select the next annotation |
-| `[a` | Select the previous annotation |
+| `]` | Select the next annotation |
+| `[` | Select the previous annotation |
+| `)` | Jump to the next section |
+| `(` | Jump to the previous section |
 | `dd` | Delete the selected annotation |
 | `c` | Edit the selected annotation's comment |
 | `T` | Edit the selected annotation's tags |
