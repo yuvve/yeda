@@ -73,7 +73,7 @@ export interface PdfView {
 	_render(pageIndexes?: number[]): void;
 	clearSelection(): void;
 	getAnnotationMeta(position: Position): AnnotationMeta;
-	navigateToPosition(position: Position, options: { block: 'nearest'; inline: 'nearest'; ifNeeded: true; behavior: 'instant' }): void;
+	navigateToPosition(position: Position, options: { block: 'nearest'; inline: 'nearest'; ifNeeded: true; behavior: 'instant' } | { block: 'center'; behavior: 'instant' }): void;
 }
 
 type Area = { page: number; bounds: Rect; fixed: XY; free: XY };
@@ -506,6 +506,16 @@ export function createCursor(getReader: () => VimReader | undefined, editComment
 		});
 	}
 
+	function center() {
+		enqueue((_reader, view) => {
+			const c = head && charAt(view, head);
+			if (!head || !c || mode === 'area') return;
+			const pdf = viewer(view);
+			if (pdf && pdf.scrollMode === PAGE_SCROLL_MODE && pdf.currentPageNumber !== head.page + 1) pdf.currentPageNumber = head.page + 1;
+			view.navigateToPosition(position(head.page, c.rect), { block: 'center', behavior: 'instant' });
+		});
+	}
+
 	function swap() {
 		enqueue(async (_reader, view, current) => {
 			if (mode !== 'visual' || !head || !anchor) return;
@@ -608,7 +618,7 @@ export function createCursor(getReader: () => VimReader | undefined, editComment
 	return {
 		active: () => !!currentView() && requested !== 'off',
 		mode: () => currentView() ? (runningAction ? mode : requested) : 'off',
-		toggleVisual, move, searchMove, swap, exit, escape, place, startArea, areaKey, commitArea,
+		toggleVisual, move, searchMove, swap, exit, escape, place, startArea, areaKey, commitArea, center,
 		text: () => owner?._selectionRanges.map(range => range.text ?? '').join(' ') ?? '',
 		afterMotion(action: () => void) {
 			enqueue(() => {

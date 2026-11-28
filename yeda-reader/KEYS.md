@@ -14,6 +14,7 @@ Generated from `src/vim.ts`; do not edit.
 | `e` | Caret: word end |
 | `0` | Caret: line start |
 | `$` | Caret: line end |
+| `zz` | Caret: center the view on it |
 | `Ctrl-d` | Scroll half a page down |
 | `Ctrl-u` | Scroll half a page up |
 | `J` | Next page |

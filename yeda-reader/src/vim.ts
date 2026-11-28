@@ -60,7 +60,7 @@ const COLOURS = ['#ffd400', '#ff6666', '#5fb236', '#2ea8e5', '#a28ae5', '#e56eee
 const KEEP: Record<string, true> = {
 	v: true, h: true, j: true, k: true, l: true, w: true, b: true, e: true, 0: true, $: true,
 	n: true, N: true, y: true, o: true, Escape: true, Enter: true, J: true, K: true, ' ': true,
-	'g g': true, G: true, 'C-d': true, 'C-u': true, '/': true, '+': true, '-': true, '=': true,
+	'g g': true, 'z z': true, G: true, 'C-d': true, 'C-u': true, '/': true, '+': true, '-': true, '=': true,
 };
 const NO_MODIFIERS = { shiftKey: false, ctrlKey: false, metaKey: false };
 const LINE = 60;
@@ -202,6 +202,7 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 		{ keys: ['e'], help: 'Caret: word end', run: move('e') },
 		{ keys: ['0'], help: 'Caret: line start', run: move('0') },
 		{ keys: ['$'], help: 'Caret: line end', run: move('$') },
+		{ keys: ['z', 'z'], help: 'Caret: center the view on it', run: () => cursor.center() },
 		{ keys: ['C-d'], help: 'Scroll half a page down', run: () => scrollHalf(1) },
 		{ keys: ['C-u'], help: 'Scroll half a page up', run: () => scrollHalf(-1) },
 		{ keys: ['J'], help: 'Next page', run: r => r.navigateToNextPage() },

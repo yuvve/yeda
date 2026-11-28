@@ -313,6 +313,7 @@ THE READER  ( o, yeda read )
     og ag                  search the table of contents / annotations and jump to one
     v                      enter caret mode; repeat to select text, then to stop
     h l w b e 0 $          character, word, and line-end motions in caret mode
+    zz                     center the view on the caret
     o y                    swap selection ends / copy selected text
     1t 2t                  highlight or underline the selection
     3t 4t                  place a note or text box at the caret
