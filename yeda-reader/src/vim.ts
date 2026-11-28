@@ -56,6 +56,8 @@ export interface Binding {
 	help: string;
 	/** A few words for the hint menu; `help` is shown when there is none. */
 	hint?: string;
+	/** What the hint menu shows beside the key: `true` marks it as current, a string is the state. */
+	status?: (reader: VimReader) => boolean | string;
 	/** Returning false leaves the key for longer bindings or the reader to handle. */
 	run?: (reader: VimReader, shift: boolean, count: number) => boolean | void;
 }
@@ -107,6 +109,17 @@ function toggleSidebarView(reader: VimReader, view: string) {
 		reader.setSidebarView(view);
 		reader.toggleSidebar(true);
 	}
+}
+
+function sidebarState(reader: VimReader, view: string) {
+	return reader._state.sidebarOpen && reader._state.sidebarView === view ? 'open' : 'closed';
+}
+
+/** The colour `setColour` would change: the selected annotation's, else the tools'. */
+function currentColour(reader: VimReader) {
+	const [id] = reader._state.selectedAnnotationIDs;
+	const selected = reader._state.annotations.find(a => a.id === id);
+	return (selected?.color ?? reader._tools.highlight.color)?.toLowerCase();
 }
 
 function setColour(reader: VimReader, color: string) {
@@ -245,10 +258,10 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 		{ keys: ['0'], help: 'Caret: line start', run: move('0') },
 		{ keys: ['$'], help: 'Caret: line end', run: move('$') },
 		{ keys: ['z', 'z'], hint: 'center on the caret', help: 'Caret: center the view on it', run: () => cursor.center() },
-		{ keys: ['z', 'a'], hint: 'your annotations', help: 'Hide or show your annotations', run: toggleUser },
-		{ keys: ['z', 'c'], hint: 'the critic\'s annotations', help: 'Hide or show the critic\'s annotations (:critic in yeda)', run: toggleCritic },
-		{ keys: ['z', 'A'], hint: 'annotations sidebar', help: 'Show or hide the annotations sidebar', run: r => toggleSidebarView(r, 'annotations') },
-		{ keys: ['z', 'O'], hint: 'outline sidebar', help: 'Show or hide the outline sidebar', run: r => toggleSidebarView(r, 'outline') },
+		{ keys: ['z', 'a'], hint: 'your annotations', help: 'Hide or show your annotations', status: () => (hiddenUser ? 'hidden' : 'shown'), run: toggleUser },
+		{ keys: ['z', 'c'], hint: 'the critic\'s annotations', help: 'Hide or show the critic\'s annotations (:critic in yeda)', status: () => (!critic.length ? 'none' : criticShown ? 'shown' : 'hidden'), run: toggleCritic },
+		{ keys: ['z', 'A'], hint: 'annotations sidebar', help: 'Show or hide the annotations sidebar', status: r => sidebarState(r, 'annotations'), run: r => toggleSidebarView(r, 'annotations') },
+		{ keys: ['z', 'O'], hint: 'outline sidebar', help: 'Show or hide the outline sidebar', status: r => sidebarState(r, 'outline'), run: r => toggleSidebarView(r, 'outline') },
 		{ keys: ['z', 'C'], hint: 'column mode', help: 'Column mode', run: () => toggleColumns() },
 		{ keys: ['C-d'], help: 'Scroll half a page down', run: () => scrollHalf(1) },
 		{ keys: ['C-u'], help: 'Scroll half a page up', run: () => scrollHalf(-1) },
@@ -281,22 +294,22 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 		} },
 		{ keys: ['o', 'g'], help: 'Jump to a section', run: r => showToc(r) },
 		{ keys: ['a', 'g'], help: 'Jump to an annotation', run: r => showAnnotations(r) },
-		{ keys: ['t', 'h'], hint: 'highlight', help: 'Highlight tool; with a selection, highlight it', run: r => applyTool(r, 'highlight') },
-		{ keys: ['t', 'u'], hint: 'underline', help: 'Underline tool; with a selection, underline it', run: r => applyTool(r, 'underline') },
-		{ keys: ['t', 'n'], hint: 'note', help: 'Note tool; in caret mode, place a note at the caret', run: r => applyTool(r, 'note') },
-		{ keys: ['t', 'x'], hint: 'text box', help: 'Text tool; in caret mode, place a text box at the caret', run: r => applyTool(r, 'text') },
-		{ keys: ['t', 'a'], hint: 'image area', help: 'Image area tool; draws one from the keyboard, starting at the caret in caret mode', run: r => applyTool(r, 'image') },
-		{ keys: ['t', 'k'], hint: 'ink', help: 'Ink tool (mouse or pen)', run: r => applyTool(r, 'ink') },
-		{ keys: ['t', 'e'], hint: 'eraser', help: 'Eraser tool (mouse or pen)', run: r => applyTool(r, 'eraser') },
-		{ keys: ['t', 'p'], hint: 'pointer', help: 'Back to selection', run: r => applyTool(r, 'pointer') },
-		{ keys: ['C', 'y'], hint: 'yellow', help: 'Colour yellow for the selected annotations, else for the tools', run: r => setColour(r, '#ffd400') },
-		{ keys: ['C', 'r'], hint: 'red', help: 'Colour red', run: r => setColour(r, '#ff6666') },
-		{ keys: ['C', 'g'], hint: 'green', help: 'Colour green', run: r => setColour(r, '#5fb236') },
-		{ keys: ['C', 'b'], hint: 'blue', help: 'Colour blue', run: r => setColour(r, '#2ea8e5') },
-		{ keys: ['C', 'p'], hint: 'purple', help: 'Colour purple', run: r => setColour(r, '#a28ae5') },
-		{ keys: ['C', 'm'], hint: 'magenta', help: 'Colour magenta', run: r => setColour(r, '#e56eee') },
-		{ keys: ['C', 'o'], hint: 'orange', help: 'Colour orange', run: r => setColour(r, '#f19837') },
-		{ keys: ['C', 'x'], hint: 'gray', help: 'Colour gray', run: r => setColour(r, '#aaaaaa') },
+		{ keys: ['t', 'h'], hint: 'highlight', help: 'Highlight tool; with a selection, highlight it', status: r => r._state.tool.type === 'highlight', run: r => applyTool(r, 'highlight') },
+		{ keys: ['t', 'u'], hint: 'underline', help: 'Underline tool; with a selection, underline it', status: r => r._state.tool.type === 'underline', run: r => applyTool(r, 'underline') },
+		{ keys: ['t', 'n'], hint: 'note', help: 'Note tool; in caret mode, place a note at the caret', status: r => r._state.tool.type === 'note', run: r => applyTool(r, 'note') },
+		{ keys: ['t', 'x'], hint: 'text box', help: 'Text tool; in caret mode, place a text box at the caret', status: r => r._state.tool.type === 'text', run: r => applyTool(r, 'text') },
+		{ keys: ['t', 'a'], hint: 'image area', help: 'Image area tool; draws one from the keyboard, starting at the caret in caret mode', status: r => r._state.tool.type === 'image', run: r => applyTool(r, 'image') },
+		{ keys: ['t', 'k'], hint: 'ink', help: 'Ink tool (mouse or pen)', status: r => r._state.tool.type === 'ink', run: r => applyTool(r, 'ink') },
+		{ keys: ['t', 'e'], hint: 'eraser', help: 'Eraser tool (mouse or pen)', status: r => r._state.tool.type === 'eraser', run: r => applyTool(r, 'eraser') },
+		{ keys: ['t', 'p'], hint: 'pointer', help: 'Back to selection', status: r => r._state.tool.type === 'pointer', run: r => applyTool(r, 'pointer') },
+		{ keys: ['C', 'y'], hint: 'yellow', help: 'Colour yellow for the selected annotations, else for the tools', status: r => currentColour(r) === '#ffd400', run: r => setColour(r, '#ffd400') },
+		{ keys: ['C', 'r'], hint: 'red', help: 'Colour red', status: r => currentColour(r) === '#ff6666', run: r => setColour(r, '#ff6666') },
+		{ keys: ['C', 'g'], hint: 'green', help: 'Colour green', status: r => currentColour(r) === '#5fb236', run: r => setColour(r, '#5fb236') },
+		{ keys: ['C', 'b'], hint: 'blue', help: 'Colour blue', status: r => currentColour(r) === '#2ea8e5', run: r => setColour(r, '#2ea8e5') },
+		{ keys: ['C', 'p'], hint: 'purple', help: 'Colour purple', status: r => currentColour(r) === '#a28ae5', run: r => setColour(r, '#a28ae5') },
+		{ keys: ['C', 'm'], hint: 'magenta', help: 'Colour magenta', status: r => currentColour(r) === '#e56eee', run: r => setColour(r, '#e56eee') },
+		{ keys: ['C', 'o'], hint: 'orange', help: 'Colour orange', status: r => currentColour(r) === '#f19837', run: r => setColour(r, '#f19837') },
+		{ keys: ['C', 'x'], hint: 'gray', help: 'Colour gray', status: r => currentColour(r) === '#aaaaaa', run: r => setColour(r, '#aaaaaa') },
 		{ keys: ['Enter'], help: 'Area: save the image annotation', run: () => cursor.areaKey('Enter', 1) },
 		{
 			keys: ['Escape'],
@@ -374,7 +387,7 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 			pending = seq;
 			if (HINTED.has(id)) {
 				showHints(id.replaceAll(' ', ''), table.filter(b => b.keys && b.run && b.keys.length === seq.length + 1 && seq.every((k, i) => b.keys![i] === k))
-					.map(b => ({ key: b.keys![seq.length], text: b.hint ?? b.help })));
+					.map(b => ({ key: b.keys![seq.length], text: b.hint ?? b.help, status: b.status?.(reader) })));
 			}
 			return true;
 		}
