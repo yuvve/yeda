@@ -123,6 +123,7 @@ the command line, searches, forms and pickers
 | `:save <name>` | save the current search |
 | `:tag <tag> …` | add these tags to the selected or marked references; quote a tag with spaces |
 | `:summarize[!] [table] [--llm <profile>]` | fill the reference's table row with an LLM; ! overwrites |
+| `:critic [--llm <profile>]` | have the LLM review the selected paper critically, with the marked ones as context: its claims, conclusions, filler, errors and references, checked in OpenAlex; the reader shows the result as annotations, tc hides them; again replaces them |
 | `:cancel` | stop summarizing after the current paper |
 | `:export <table> <file.csv>` | export a table |
 | `:attach <file.pdf> [location]` | add a PDF, copying or uploading it to a location |
