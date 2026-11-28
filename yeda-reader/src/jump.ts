@@ -224,3 +224,35 @@ export function showToc(reader: JumpReader) {
 export function showAnnotations(reader: JumpReader) {
 	showPopup(reader, 'Jump to annotation', annotationEntries(reader), 'No annotations');
 }
+
+/** The section the last step went to, and the page the view showed once it had arrived. */
+let stepped: { index: number; page: number } | undefined;
+
+/**
+ * Jumps to the next (`direction` 1) or previous (-1) section. `page` is the 0-based page shown.
+ * A section can start low on a page, so after a step the next one counts from that section
+ * for as long as the view stays on the page it landed on.
+ */
+export async function stepSection(reader: JumpReader, page: number, currentPage: () => number, direction: 1 | -1) {
+	if (reader._state.outline === null) await loadOutline(reader).catch(console.error);
+	const sections: { pageIndex: number; location: object }[] = [];
+	const walk = (items: OutlineItem[]) => {
+		for (const { location, items: children } of items) {
+			const pageIndex = location?.position?.pageIndex;
+			if (location && pageIndex !== undefined) sections.push({ pageIndex, location });
+			walk(children ?? []);
+		}
+	};
+	walk(reader._state.outline ?? []);
+	let index: number;
+	if (stepped && stepped.page === page && sections[stepped.index]) index = stepped.index + direction;
+	else if (direction === 1) index = sections.findIndex(s => s.pageIndex > page);
+	else index = sections.findLastIndex(s => s.pageIndex < page);
+	const target = sections[index];
+	if (!target) return;
+	reader.navigate(target.location, { block: 'start' });
+	stepped = { index, page };
+	setTimeout(() => {
+		if (stepped?.index === index) stepped.page = currentPage();
+	}, 400);
+}
