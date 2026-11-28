@@ -2,6 +2,7 @@ import { createCursor } from './cursor';
 import type { FindState, PdfView } from './cursor';
 import type { Annotation } from './annotations';
 import { showHelp } from './help';
+import { hideHints, showHints } from './hints';
 import { JumpReader, showAnnotations, showToc, stepSection } from './jump';
 import { showTagPrompt } from './tags';
 import type { Tag } from './tags';
@@ -53,17 +54,21 @@ export interface Binding {
 	keys?: string[];
 	label?: string;
 	help: string;
+	/** A few words for the hint menu; `help` is shown when there is none. */
+	hint?: string;
 	/** Returning false leaves the key for longer bindings or the reader to handle. */
 	run?: (reader: VimReader, shift: boolean, count: number) => boolean | void;
 }
 
 const COLOUR_TOOLS = ['highlight', 'underline', 'note', 'text', 'image'];
-const TOOLS = [...COLOUR_TOOLS, 'ink', 'eraser'];
-const COLOURS = ['#ffd400', '#ff6666', '#5fb236', '#2ea8e5', '#a28ae5', '#e56eee', '#f19837', '#aaaaaa'];
+const HINTED = new Set(['z', 't', 'C']);
 const KEEP: Record<string, true> = {
 	v: true, h: true, j: true, k: true, l: true, w: true, b: true, e: true, 0: true, $: true,
 	n: true, N: true, y: true, o: true, Escape: true, Enter: true, J: true, K: true, ' ': true,
-	'g g': true, 'z z': true, G: true, 'C-d': true, 'C-u': true, '/': true, '+': true, '-': true, '=': true,
+	'g g': true, 'z z': true, 'z a': true, 'z c': true, 'z A': true, 'z O': true, G: true, 'C-d': true, 'C-u': true,
+	'/': true, '+': true, '-': true, '=': true,
+	't h': true, 't u': true, 't n': true, 't x': true, 't a': true,
+	'C y': true, 'C r': true, 'C g': true, 'C b': true, 'C p': true, 'C m': true, 'C o': true, 'C x': true,
 };
 const NO_MODIFIERS = { shiftKey: false, ctrlKey: false, metaKey: false };
 const LINE = 60;
@@ -96,9 +101,15 @@ function sectionStep(reader: VimReader, direction: 1 | -1) {
 	if (pdf) void stepSection(reader, pdf.currentPageNumber - 1, () => pdf.currentPageNumber - 1, direction);
 }
 
-function setColour(reader: VimReader, n: number) {
-	const color = COLOURS[n - 1];
-	if (!color) return;
+function toggleSidebarView(reader: VimReader, view: string) {
+	if (reader._state.sidebarOpen && reader._state.sidebarView === view) reader.toggleSidebar(false);
+	else {
+		reader.setSidebarView(view);
+		reader.toggleSidebar(true);
+	}
+}
+
+function setColour(reader: VimReader, color: string) {
 	const ids = reader._state.selectedAnnotationIDs;
 	if (ids.length) {
 		if (reader._state.readOnly) return;
@@ -145,7 +156,7 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 	const cursor = createCursor(getReader, editComment);
 
 	const applyTool = (reader: VimReader, type: string) => {
-		if (reader._state.readOnly) return;
+		if (reader._state.readOnly && type !== 'pointer') return;
 		if (type === 'image' && (cursor.mode() === 'off' || cursor.mode() === 'caret')) {
 			cursor.startArea();
 			return;
@@ -233,7 +244,12 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 		{ keys: ['e'], help: 'Caret: word end', run: move('e') },
 		{ keys: ['0'], help: 'Caret: line start', run: move('0') },
 		{ keys: ['$'], help: 'Caret: line end', run: move('$') },
-		{ keys: ['z', 'z'], help: 'Caret: center the view on it', run: () => cursor.center() },
+		{ keys: ['z', 'z'], hint: 'center on the caret', help: 'Caret: center the view on it', run: () => cursor.center() },
+		{ keys: ['z', 'a'], hint: 'your annotations', help: 'Hide or show your annotations', run: toggleUser },
+		{ keys: ['z', 'c'], hint: 'the critic\'s annotations', help: 'Hide or show the critic\'s annotations (:critic in yeda)', run: toggleCritic },
+		{ keys: ['z', 'A'], hint: 'annotations sidebar', help: 'Show or hide the annotations sidebar', run: r => toggleSidebarView(r, 'annotations') },
+		{ keys: ['z', 'O'], hint: 'outline sidebar', help: 'Show or hide the outline sidebar', run: r => toggleSidebarView(r, 'outline') },
+		{ keys: ['z', 'C'], hint: 'column mode', help: 'Column mode', run: () => toggleColumns() },
 		{ keys: ['C-d'], help: 'Scroll half a page down', run: () => scrollHalf(1) },
 		{ keys: ['C-u'], help: 'Scroll half a page up', run: () => scrollHalf(-1) },
 		{ keys: ['J'], help: 'Next page', run: r => r.navigateToNextPage() },
@@ -265,10 +281,22 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 		} },
 		{ keys: ['o', 'g'], help: 'Jump to a section', run: r => showToc(r) },
 		{ keys: ['a', 'g'], help: 'Jump to an annotation', run: r => showAnnotations(r) },
-		{ keys: ['t', 'a'], help: 'Hide or show your annotations', run: toggleUser },
-		{ keys: ['t', 'c'], help: 'Hide or show the critic\'s annotations (:critic in yeda)', run: toggleCritic },
-		{ label: 'Nt', help: 'Tool N (highlight, underline, note, text, image, ink, eraser); with a selection, highlight or underline it; in caret mode, a note, text box or image area at the caret' },
-		{ label: 'Nc', help: 'Colour N (yellow, red, green, blue, purple, magenta, orange, gray) for the selected annotations, else for the tools' },
+		{ keys: ['t', 'h'], hint: 'highlight', help: 'Highlight tool; with a selection, highlight it', run: r => applyTool(r, 'highlight') },
+		{ keys: ['t', 'u'], hint: 'underline', help: 'Underline tool; with a selection, underline it', run: r => applyTool(r, 'underline') },
+		{ keys: ['t', 'n'], hint: 'note', help: 'Note tool; in caret mode, place a note at the caret', run: r => applyTool(r, 'note') },
+		{ keys: ['t', 'x'], hint: 'text box', help: 'Text tool; in caret mode, place a text box at the caret', run: r => applyTool(r, 'text') },
+		{ keys: ['t', 'a'], hint: 'image area', help: 'Image area tool; draws one from the keyboard, starting at the caret in caret mode', run: r => applyTool(r, 'image') },
+		{ keys: ['t', 'k'], hint: 'ink', help: 'Ink tool (mouse or pen)', run: r => applyTool(r, 'ink') },
+		{ keys: ['t', 'e'], hint: 'eraser', help: 'Eraser tool (mouse or pen)', run: r => applyTool(r, 'eraser') },
+		{ keys: ['t', 'p'], hint: 'pointer', help: 'Back to selection', run: r => applyTool(r, 'pointer') },
+		{ keys: ['C', 'y'], hint: 'yellow', help: 'Colour yellow for the selected annotations, else for the tools', run: r => setColour(r, '#ffd400') },
+		{ keys: ['C', 'r'], hint: 'red', help: 'Colour red', run: r => setColour(r, '#ff6666') },
+		{ keys: ['C', 'g'], hint: 'green', help: 'Colour green', run: r => setColour(r, '#5fb236') },
+		{ keys: ['C', 'b'], hint: 'blue', help: 'Colour blue', run: r => setColour(r, '#2ea8e5') },
+		{ keys: ['C', 'p'], hint: 'purple', help: 'Colour purple', run: r => setColour(r, '#a28ae5') },
+		{ keys: ['C', 'm'], hint: 'magenta', help: 'Colour magenta', run: r => setColour(r, '#e56eee') },
+		{ keys: ['C', 'o'], hint: 'orange', help: 'Colour orange', run: r => setColour(r, '#f19837') },
+		{ keys: ['C', 'x'], hint: 'gray', help: 'Colour gray', run: r => setColour(r, '#aaaaaa') },
 		{ keys: ['Enter'], help: 'Area: save the image annotation', run: () => cursor.areaKey('Enter', 1) },
 		{
 			keys: ['Escape'],
@@ -300,7 +328,6 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 				if (text) void navigator.clipboard.writeText(text).catch(console.error);
 			});
 		} },
-		{ keys: ['C'], help: 'Column mode', run: () => toggleColumns() },
 		{ keys: ['?'], help: 'Show this help', run: r => showHelp(r, table) },
 		{ keys: ['q'], help: 'Close the reader', run: () => close() },
 	];
@@ -326,21 +353,13 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 		}
 		const n = Number(count);
 		count = '';
+		hideHints();
 		const seq = [...pending, key];
 		pending = [];
 		if (cursor.mode() === 'area' && cursor.areaKey(key, n || 1)) return true;
 		if (seq.length === 1) {
 			if (key === 'G' && n) {
 				reader.navigate({ pageIndex: n - 1 });
-				return true;
-			}
-			if (key === 't' && n) {
-				const type = TOOLS[n - 1];
-				if (type) applyTool(reader, type);
-				return true;
-			}
-			if (key === 'c' && n) {
-				setColour(reader, n);
 				return true;
 			}
 		}
@@ -353,6 +372,10 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 		}
 		if (prefixes.has(id)) {
 			pending = seq;
+			if (HINTED.has(id)) {
+				showHints(id.replaceAll(' ', ''), table.filter(b => b.keys && b.run && b.keys.length === seq.length + 1 && seq.every((k, i) => b.keys![i] === k))
+					.map(b => ({ key: b.keys![seq.length], text: b.hint ?? b.help })));
+			}
 			return true;
 		}
 		return false;

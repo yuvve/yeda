@@ -10,9 +10,11 @@ yeda-reader <file.pdf> [--annotations <dir>] [--page N]
 
 Annotations are stored in `<dir>/annotations.toml`, merged by `id`. Image and ink annotations also get a PNG in `<dir>/img/`. Without `--annotations`, the folder is `<file.pdf>.annotations/`. yeda-tui passes the PDF's `annotations/<citekey>/<pdf id>` of the library.
 
-Use `v` for caret and visual selection, `1t`–`5t` to annotate, `[` and `]` to move between annotations, and `(` and `)` between sections. See [reader keys](KEYS.md).
+Use `v` for caret and visual selection, the `t` tool menu (`th` highlight, `tu` underline, `tn` note) to annotate, `[` and `]` to move between annotations, and `(` and `)` between sections. A hint menu lists what follows `z`, `t` and `C`. See [reader keys](KEYS.md).
 
 ![Selecting PDF text with the keyboard in visual mode](screenshots/visual-selection.png)
+
+![The hint menu after pressing t](screenshots/key-hints.png)
 
 ## Building
 

@@ -315,19 +315,22 @@ THE READER  ( o, yeda read )
     h l w b e 0 $          character, word, and line-end motions in caret mode
     zz                     center the view on the caret
     o y                    swap selection ends / copy selected text
-    1t 2t                  highlight or underline the selection
-    3t 4t                  place a note or text box at the caret
-    5t                     draw an image area, starting at the caret if active
-    hjkl HJKL o Enter      move the area corner (larger steps with capitals),
-                           swap corners, save
-    6t 7t                  ink and eraser tools (mouse or pen)
+    t                      tools, with a hint menu: th highlight, tu underline,
+                           tn note, tx text box, ta image area, tk ink,
+                           te eraser, tp back to selection. With a selection,
+                           th and tu apply to it; in caret mode, tn and tx
+                           place at the caret and ta starts there
+    hjkl HJKL o Enter      move the image area's corner (larger steps with
+                           capitals), swap corners, save
     [ ]  ( )               previous / next annotation, previous / next section
     dd c T                 delete / edit comment / edit tags
-    1c-8c                  yellow, red, green, blue, purple, magenta, orange,
-                           gray for the selected annotations or tools
+    C                      colours, with a hint menu: Cy yellow, Cr red,
+                           Cg green, Cb blue, Cp purple, Cm magenta, Co orange,
+                           Cx gray, for the selected annotations or the tools
     Esc                    leave area, selection or caret mode
-    C                      column mode (also a toolbar button)
-    ta tc                  hide / show your annotations / the critic's annotations
+    z                      view, with a hint menu: za your annotations, zc the
+                           critic's, zA annotations sidebar, zO outline
+                           sidebar, zC column mode (also a toolbar button)
     ?                      search every keybind and run one with Enter
     q                      close the reader
 
@@ -335,8 +338,8 @@ THE READER  ( o, yeda read )
   width and is read a screen at a time, left column then right. The
   button next to column mode's in the toolbar shows the whole page, to
   drag the crop box's edges and the gutter line into place for every page
-  of the paper; a new paper starts with the last ones set. C again shows
-  the whole page, and C after that carries on where you were. It is
+  of the paper; a new paper starts with the last ones set. zC again shows
+  the whole page, and zC after that carries on where you were. It is
   remembered per paper.
 
 RUNNING COMMANDS FROM A REQUEST  ( :do [--llm <profile>] <request> )
@@ -447,7 +450,7 @@ CRITICAL REVIEW  ( :critic [--llm <profile>] )
   :critic sends the selected paper's extracted text to the LLM for a
   critical review. Marked papers are context, not review targets.
   The reader shows the findings and summary as read-only annotations
-  from critic_annotations.toml. tc hides or shows them. Running the
+  from critic_annotations.toml. zc hides or shows them. Running the
   command again replaces that review; undo restores the previous one.
 
   The bibliography is checked in OpenAlex and, as needed, by web search

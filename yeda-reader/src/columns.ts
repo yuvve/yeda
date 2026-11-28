@@ -67,7 +67,7 @@ function toolbarButton(icon: string, title: string) {
  * renders the toolbar buttons; returns the hook that takes the reader and returns the toggle.
  */
 export function installColumns(doc: string) {
-	const toggle = toolbarButton(COLUMNS_ICON, 'Column mode (C)');
+	const toggle = toolbarButton(COLUMNS_ICON, 'Column mode (zC)');
 	const adjust = toolbarButton(ADJUST_ICON, 'Adjust the columns');
 	window.addEventListener('customEvent', (e) => {
 		const { type, append } = (e as CustomEvent).detail;
