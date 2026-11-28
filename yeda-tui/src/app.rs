@@ -419,6 +419,27 @@ struct SecretLookup {
 }
 
 pub const SECRET_WAIT: &str = "waiting for the secret store (unlock it if it asks)…";
+const SAVING: &str = "saving to the secret store…";
+
+type FollowUp = Box<dyn FnOnce(&mut App) + Send>;
+
+/// Work on the secret store whose follow-up runs on the event loop once it is done.
+struct StoreTask {
+    rx: Receiver<FollowUp>,
+    /// Belongs to the open `:setup` form, so closing the form drops the follow-up.
+    setup: bool,
+}
+
+/// Runs `job` on the one thread that talks to the secret store, so a write is done before the read
+/// asked for after it.
+fn on_store_thread(job: impl FnOnce() + Send + 'static) {
+    static WORKER: std::sync::LazyLock<mpsc::Sender<Box<dyn FnOnce() + Send>>> = std::sync::LazyLock::new(|| {
+        let (tx, rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        std::thread::spawn(move || rx.into_iter().for_each(|job| job()));
+        tx
+    });
+    let _ = WORKER.send(Box::new(job));
+}
 
 struct CriticJob {
     rx: Receiver<crate::critic::Msg>,
@@ -629,6 +650,7 @@ pub struct App {
     confirmed: bool,
     discover_job: Option<Receiver<crate::discover::Msg>>,
     secret_lookup: Option<SecretLookup>,
+    store_tasks: Vec<StoreTask>,
     /// Accounts the secret store has nothing for, so an optional key is not looked up again.
     no_secret: HashSet<String>,
     critic_job: Option<CriticJob>,
@@ -785,6 +807,7 @@ impl App {
             confirmed: false,
             discover_job: None,
             secret_lookup: None,
+            store_tasks: Vec::new(),
             no_secret: HashSet::new(),
             critic_job: None,
             assist_job: None,
@@ -1733,37 +1756,95 @@ impl App {
         let Some(form) = &self.setup else { return };
         let name = form.values[0].trim().to_string();
         let provider = form.values[1].trim().to_string();
-        let providers = self.lib.providers.clone();
-        let account = providers.get(&provider).map(|p| yeda_secrets::provider_account(&provider, p.url())).unwrap_or_default();
+        let account = self.lib.providers.get(&provider).map(|p| yeda_secrets::provider_account(&provider, p.url())).unwrap_or_default();
         let key = format!("{provider}:{account}");
         if self.model_job.is_some() || self.models_for.as_deref() == Some(key.as_str()) {
             return;
         }
+        self.models_for = Some(key.clone());
+        if let Some(c) = &mut self.combo {
+            c.note = Some("loading models…".into());
+        }
+        let provider_name = provider.clone();
+        self.provider_credential(&provider, move |app, found| app.start_models(key, name, provider_name, found));
+    }
+
+    /// Asks for the model list with the credential `ensure_models` looked up, unless the form moved
+    /// on to another provider meanwhile.
+    fn start_models(&mut self, key: String, name: String, provider: String, found: anyhow::Result<Option<String>>) {
+        if self.setup.is_none() || self.models_for.as_deref() != Some(key.as_str()) {
+            return;
+        }
+        let providers = self.lib.providers.clone();
         let profile = yeda_core::llm::Profile::new(&provider, "");
-        let found = setup::profile_credential(&providers, &name, &profile, |account| match self.secrets.get(account) {
-            Some(secret) => Ok(Some(secret.clone())),
-            None => yeda_secrets::get_as(account, self.alias_of(account).as_deref()),
-        });
-        let (bound, secret) = match found {
+        let (bound, secret) = match setup::profile_credential(&providers, &name, &profile, |_| found) {
             Ok(found) => found,
             Err(e) => {
                 if let Some(c) = &mut self.combo {
                     c.note = Some(format!("{e:#}"));
                 }
-                self.models_for = Some(key);
                 return;
             }
         };
+        let account = yeda_secrets::provider_account(&bound.provider, bound.url());
         let secret = self.renewed_credential(&bound, account, secret);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(yeda_net::llm::models(&bound, secret.as_deref()).map_err(|e| e.to_string()));
         });
         self.model_job = Some(rx);
-        self.models_for = Some(key);
-        if let Some(c) = &mut self.combo {
-            c.note = Some("loading models…".into());
+    }
+
+    /// The credential stored for `provider`: this session's copy at once, else read from the secret
+    /// store in the background. `then` runs either way, unless the `:setup` form closes first.
+    fn provider_credential(&mut self, provider: &str, then: impl FnOnce(&mut App, anyhow::Result<Option<String>>) + Send + 'static) {
+        let Some(p) = self.lib.providers.get(provider) else { return then(self, Ok(None)) };
+        let account = yeda_secrets::provider_account(provider, p.url());
+        if let Some(secret) = self.secrets.get(&account).cloned() {
+            return then(self, Ok(Some(secret)));
         }
+        let alias = self.alias_of(&account);
+        self.with_store_in_setup(move || yeda_secrets::get_as(&account, alias.as_deref()), then);
+    }
+
+    fn test_llm_form(&mut self, section: toml::Table, s: setup::Setup) {
+        let setup::Setup::Llm(_, p) = &s else { return };
+        let provider = p.provider.clone();
+        if let Some(form) = &mut self.setup {
+            form.testing = true;
+        }
+        self.status = SECRET_WAIT.into();
+        self.provider_credential(&provider, move |app, found| {
+            if let Some(form) = &mut app.setup {
+                form.testing = false;
+            }
+            app.test_llm(section, s, found);
+        });
+    }
+
+    fn test_llm(&mut self, section: toml::Table, s: setup::Setup, found: anyhow::Result<Option<String>>) {
+        let setup::Setup::Llm(name, p) = &s else { return };
+        let providers = self.lib.providers.clone();
+        let (bound, key) = match setup::profile_credential(&providers, name, p, |_| found) {
+            Ok(found) => found,
+            Err(e) => {
+                self.status = format!("{e:#}");
+                return;
+            }
+        };
+        let account = yeda_secrets::provider_account(&bound.provider, bound.url());
+        let key = self.renewed_credential(&bound, account, key);
+        let (tx, rx) = mpsc::channel();
+        let probe = s.clone();
+        std::thread::spawn(move || {
+            // The profile has no account of its own; its provider's credential stays put.
+            let _ = tx.send(setup::test(&providers, &probe, key.as_deref()).map(|_| None));
+        });
+        if let Some(form) = &mut self.setup {
+            form.testing = true;
+        }
+        self.status = "testing the connection…".into();
+        self.setup_job = Some(SetupJob { rx, section, setup: s });
     }
 
     fn poll_models(&mut self) {
@@ -1959,37 +2040,7 @@ impl App {
                     }
                 }
                 Ok((section, setup::Setup::Untested)) => self.save_setup(section, ""),
-                Ok((section, s @ setup::Setup::Llm(..))) => {
-                    let (name, p) = match &s {
-                        setup::Setup::Llm(name, p) => (name.clone(), p.clone()),
-                        _ => unreachable!(),
-                    };
-                    let providers = self.lib.providers.clone();
-                    let found = setup::profile_credential(&providers, &name, &p, |account| match self.secrets.get(account) {
-                        Some(secret) => Ok(Some(secret.clone())),
-                        None => yeda_secrets::get_as(account, self.alias_of(account).as_deref()),
-                    });
-                    let (bound, key) = match found {
-                        Ok(found) => found,
-                        Err(e) => {
-                            self.status = format!("{e:#}");
-                            return;
-                        }
-                    };
-                    let account = yeda_secrets::provider_account(&bound.provider, bound.url());
-                    let key = self.renewed_credential(&bound, account, key);
-                    let (tx, rx) = mpsc::channel();
-                    let probe = s.clone();
-                    std::thread::spawn(move || {
-                        // The profile has no account of its own; its provider's credential stays put.
-                        let _ = tx.send(setup::test(&providers, &probe, key.as_deref()).map(|_| None));
-                    });
-                    if let Some(form) = &mut self.setup {
-                        form.testing = true;
-                    }
-                    self.status = "testing the connection…".into();
-                    self.setup_job = Some(SetupJob { rx, section, setup: s });
-                }
+                Ok((section, s @ setup::Setup::Llm(..))) => self.test_llm_form(section, s),
                 Ok((section, setup::Setup::Cloud(name, remote))) => self.submit_cloud(section, name, remote),
                 Ok((_, setup::Setup::Local(name, path))) => match anyhow::Context::context(dirs::config_dir(), "no config folder on this device").and_then(|d| ops::save_device_location(&d.join("yeda/config.toml"), &name, &path)) {
                     Ok(()) => {
@@ -2002,7 +2053,7 @@ impl App {
                 Ok((_, setup::Setup::Provider(name, _))) if self.lib.providers.contains_key(&name) && form.origin.as_ref().map(|(old, _)| old.as_str()) != Some(name.as_str()) => {
                     self.status = format!("a provider named '{name}' exists already; pick it in :setup provider to edit it");
                 }
-                Ok((section, setup::Setup::Provider(name, p))) if form.origin.is_some() && form.secret().is_none() && p.auth != yeda_core::llm::Auth::None => self.keep_provider_key(section, name, p),
+                Ok((section, setup::Setup::Provider(name, p))) if form.origin.is_some() && form.secret().is_none() && p.auth != yeda_core::llm::Auth::None => self.keep_provider_key(section, name, p, false),
                 Ok((section, setup)) => self.test_and_save_setup(section, setup),
                 Err(e) => self.status = format!("{e:#}"),
             },
@@ -2039,11 +2090,12 @@ impl App {
         self.combo = None;
         self.model_job = None;
         self.models_for = None;
+        self.store_tasks.retain(|t| !t.setup);
         self.setup = None;
         if self.setup_from_web_search {
             self.setup_from_web_search = false;
-            if let Some(form) = &mut self.web_search {
-                form.refresh();
+            if self.web_search.is_some() {
+                self.refresh_web_search_keys();
                 self.mode = Mode::WebSearch;
                 return;
             }
@@ -2059,8 +2111,20 @@ impl App {
 
     fn open_web_search(&mut self) {
         self.web_search = Some(crate::websearch::WebSearchForm::new(&self.lib));
+        self.refresh_web_search_keys();
         self.setup_from_web_search = false;
         self.mode = Mode::WebSearch;
+    }
+
+    /// Reads which web search keys are stored, in the background.
+    fn refresh_web_search_keys(&mut self) {
+        if self.web_search.is_some() {
+            self.with_store(crate::websearch::stored_keys, |app, keys| {
+                if let Some(form) = &mut app.web_search {
+                    form.apply_keys(keys);
+                }
+            });
+        }
     }
 
     fn websearch_key(&mut self, k: KeyEvent) {
@@ -2289,49 +2353,55 @@ impl App {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("the connection test stopped")),
         };
-        let job = self.setup_job.take().unwrap();
+        let SetupJob { section, setup, .. } = self.setup_job.take().unwrap();
         let Some(form) = &mut self.setup else { return };
-        form.testing = false;
         form.sign_in_url = None;
         let secret = match result {
             Ok(s) => s,
             Err(e) => {
+                form.testing = false;
                 self.status = format!("not saved: {e:#}");
                 return;
             }
         };
-        let kind = form.kind;
-        let mut stored = String::new();
+        let account = setup::account(&setup);
         // An LLM profile form tests with its provider's credential and has no account of its own.
-        if let Some(secret) = secret
-            && !setup::account(&job.setup).is_empty()
-        {
-            let account = setup::account(&job.setup);
-            if let Err(e) = yeda_secrets::set(&account, &secret) {
-                stored = format!(" (secret kept for this session only: {e:#})");
-            }
-            self.secrets.insert(account.clone(), secret.clone());
-            self.rejected.remove(&account);
-            self.models_for = None;
-        }
+        let Some(secret) = secret.filter(|_| !account.is_empty()) else {
+            return self.finish_setup(section, setup, "");
+        };
+        self.secrets.insert(account.clone(), secret.clone());
+        self.rejected.remove(&account);
+        self.models_for = None;
+        self.status = SECRET_WAIT.into();
+        self.with_store_in_setup(move || yeda_secrets::set(&account, &secret), move |app, saved| {
+            let stored = match saved {
+                Ok(()) => String::new(),
+                Err(e) => format!(" (secret kept for this session only: {e:#})"),
+            };
+            app.finish_setup(section, setup, &stored);
+        });
+    }
+
+    fn finish_setup(&mut self, section: toml::Table, setup: setup::Setup, stored: &str) {
+        let Some(form) = &mut self.setup else { return };
+        form.testing = false;
+        let kind = form.kind;
         if kind == setup::Kind::Openalex {
             self.close_setup();
             self.status = format!("saved the OpenAlex key to the secret store{stored}");
             return;
         }
-        if let setup::Setup::ApiKey(provider) = &job.setup {
+        if let setup::Setup::ApiKey(provider) = &setup {
             let provider = *provider;
             crate::discover::clear_state(provider);
             self.setup = None;
             self.setup_from_web_search = false;
-            if let Some(form) = &mut self.web_search {
-                form.refresh();
-            }
+            self.refresh_web_search_keys();
             self.mode = if self.web_search.is_some() { Mode::WebSearch } else { Mode::Normal };
             self.status = format!("saved the {} key to the secret store{stored}", provider.name());
             return;
         }
-        if let setup::Setup::Searxng(url) = &job.setup {
+        if let setup::Setup::Searxng(url) = &setup {
             let url = url.clone();
             let warning = if url.contains('?') || url.contains('#') { "; the query string is stored in yeda.toml, which syncs through git; a token does not belong there" } else { "" };
             let applied = match self.lib.update_config(|t| {
@@ -2354,27 +2424,43 @@ impl App {
             self.setup_from_web_search = false;
             if let Some(form) = &mut self.web_search {
                 form.settings.searxng_url = self.lib.web_search.searxng_url.clone();
-                form.refresh();
             }
+            self.refresh_web_search_keys();
             self.mode = if self.web_search.is_some() { Mode::WebSearch } else { Mode::Normal };
             self.status = format!("searxng saved; enable it here{warning}{stored}");
             return;
         }
-        self.save_setup(job.section, &stored);
+        self.save_setup(section, stored);
     }
 
     /// Enter on an edited provider whose key field is empty: the key stored for the old name and URL
     /// moves to the new ones, after a y/n when the URL changed, since the key is then sent elsewhere.
-    fn keep_provider_key(&mut self, section: toml::Table, name: String, p: Box<yeda_core::llm::Provider>) {
+    /// `looked_up` is set once the old key was read from the secret store.
+    fn keep_provider_key(&mut self, section: toml::Table, name: String, p: Box<yeda_core::llm::Provider>, looked_up: bool) {
         let Some(form) = &mut self.setup else { return };
         let Some((old_name, old_url)) = form.origin.clone() else { return };
         let (old, new) = (yeda_secrets::provider_account(&old_name, &old_url), yeda_secrets::provider_account(&name, p.url()));
-        let alias = self.lib.providers.get(&old_name).and_then(|o| o.alias.clone());
-        let stored = self.secrets.get(&old).cloned().or_else(|| yeda_secrets::stored(&old).ok().flatten());
-        let from_env = yeda_secrets::from_env(&new, p.alias.as_deref()).is_some();
         if old_url != p.url() && p.auth == yeda_core::llm::Auth::Oauth {
             return self.test_and_save_setup(section, setup::Setup::Provider(name, p));
         }
+        let stored = self.secrets.get(&old).cloned();
+        if stored.is_none() && !looked_up {
+            form.testing = true;
+            self.status = SECRET_WAIT.into();
+            let account = old.clone();
+            self.with_store_in_setup(move || yeda_secrets::stored(&account).ok().flatten(), move |app, found| {
+                if let Some(form) = &mut app.setup {
+                    form.testing = false;
+                }
+                if let Some(secret) = found {
+                    app.secrets.insert(old, secret);
+                }
+                app.keep_provider_key(section, name, p, true);
+            });
+            return;
+        }
+        let alias = self.lib.providers.get(&old_name).and_then(|o| o.alias.clone());
+        let from_env = yeda_secrets::from_env(&new, p.alias.as_deref()).is_some();
         if stored.is_none() && !from_env && yeda_secrets::from_env(&old, alias.as_deref()).is_none() {
             self.status = format!("no key is stored for '{old_name}'; type one in the last field");
             return;
@@ -2392,24 +2478,48 @@ impl App {
             return;
         }
         form.moving_confirmed = false;
-        let note = match yeda_secrets::set(&new, &secret) {
-            Ok(()) => String::new(),
-            Err(e) => format!(" (key kept for this session only: {e:#})"),
-        };
-        self.secrets.insert(new, secret);
-        self.save_setup(section, &note);
+        form.testing = true;
+        self.secrets.insert(new.clone(), secret.clone());
+        self.status = SECRET_WAIT.into();
+        self.with_store_in_setup(move || yeda_secrets::set(&new, &secret), move |app, saved| {
+            let note = match saved {
+                Ok(()) => String::new(),
+                Err(e) => format!(" (key kept for this session only: {e:#})"),
+            };
+            app.save_setup(section, &note);
+        });
     }
 
     /// Tests the connection the form describes in a thread, signing in first when an oauth provider has no credential; saved when it passes.
     fn test_and_save_setup(&mut self, section: toml::Table, setup: setup::Setup) {
         let Some(form) = &mut self.setup else { return };
         let secret = form.secret();
+        let read_store_only = match &setup {
+            _ if secret.is_some() => None,
+            setup::Setup::Searxng(_) => Some(false),
+            setup::Setup::Provider(_, p) if p.auth == yeda_core::llm::Auth::Oauth && p.sign_in.as_deref().and_then(yeda_core::llm::sign_in).is_some() => Some(true),
+            _ => None,
+        };
+        let Some(read_store_only) = read_store_only else { return self.run_setup_test(section, setup, secret, None) };
+        form.testing = true;
+        self.status = SECRET_WAIT.into();
+        let account = setup::account(&setup);
+        self.with_store_in_setup(move || (if read_store_only { yeda_secrets::stored(&account) } else { yeda_secrets::get(&account) }).ok().flatten(), move |app, stored| {
+            if let Some(form) = &mut app.setup {
+                form.testing = false;
+            }
+            app.run_setup_test(section, setup, secret, stored);
+        });
+    }
+
+    /// `stored` is what the secret store holds for the form's account, when that decides the test.
+    fn run_setup_test(&mut self, section: toml::Table, setup: setup::Setup, secret: Option<String>, stored: Option<String>) {
+        let Some(form) = &mut self.setup else { return };
         let (tx, rx) = mpsc::channel();
         let account = setup::account(&setup);
-        let stored_login = || yeda_secrets::get(&account).ok().flatten();
         let probe = setup.clone();
         let test_secret = match &setup {
-            setup::Setup::Searxng(_) => secret.clone().or_else(stored_login),
+            setup::Setup::Searxng(_) => secret.clone().or_else(|| stored.clone()),
             _ => secret.clone(),
         };
         let providers = self.lib.providers.clone();
@@ -2420,7 +2530,7 @@ impl App {
             _ => None,
         };
         if let Some(preset) = preset {
-            let stored = yeda_secrets::stored(&account).ok().flatten().and_then(|c| yeda_core::llm::OauthCredential::parse(&c).ok());
+            let stored = stored.and_then(|c| yeda_core::llm::OauthCredential::parse(&c).ok());
             let sign_in = match yeda_net::sign_in::start(preset, stored.as_ref()) {
                 Ok(sign_in) => sign_in,
                 Err(e) => {
@@ -2463,8 +2573,24 @@ impl App {
         let again = typed.as_deref() == Some("signin");
         let typed = typed.filter(|_| !again);
         let pending = form.code_link.take();
+        if again || typed.is_some() {
+            return self.run_cloud(section, name, remote, typed, pending, None);
+        }
+        form.testing = true;
+        self.status = SECRET_WAIT.into();
         let account = yeda_secrets::remote_account(&name, &remote);
-        let saved = if again { None } else { yeda_secrets::get(&account).ok().flatten() };
+        self.with_store_in_setup(move || yeda_secrets::get(&account).ok().flatten(), move |app, saved| {
+            if let Some(form) = &mut app.setup {
+                form.testing = false;
+            }
+            app.run_cloud(section, name, remote, None, pending, saved);
+        });
+    }
+
+    /// `pending` is the sign-in link shown before, with its verifier; `saved` the secret stored for the location.
+    fn run_cloud(&mut self, section: toml::Table, name: String, remote: library::Remote, typed: Option<String>, pending: Option<(String, String)>, saved: Option<String>) {
+        let Some(form) = &mut self.setup else { return };
+        let account = yeda_secrets::remote_account(&name, &remote);
         let setup = setup::Setup::Cloud(name.clone(), remote.clone());
         let (tx, rx) = mpsc::channel();
         match (&remote, typed.or(saved)) {
@@ -2546,8 +2672,8 @@ impl App {
         let saved = result.is_ok();
         self.after_config_change(result);
         if let Some(old) = retired.filter(|_| saved) {
-            let _ = yeda_secrets::delete(&old);
             self.secrets.remove(&old);
+            self.with_store(move || drop(yeda_secrets::delete(&old)), |_, ()| {});
         }
         self.close_setup();
         self.status = format!("saved [{}] to yeda.toml{stored}", path.join("."));
@@ -3044,9 +3170,14 @@ impl App {
                     if setup::listed(kind) {
                         self.open_setup_picker(kind);
                     } else {
-                        let mut form = SetupForm::new(kind, "", &self.lib);
-                        form.key_stored = kind == setup::Kind::Openalex && yeda_secrets::get(yeda_secrets::OPENALEX).ok().flatten().is_some();
-                        self.setup = Some(form);
+                        self.setup = Some(SetupForm::new(kind, "", &self.lib));
+                        if kind == setup::Kind::Openalex {
+                            self.with_store_in_setup(|| yeda_secrets::get(yeda_secrets::OPENALEX).ok().flatten().is_some(), |app, stored| {
+                                if let Some(form) = &mut app.setup {
+                                    form.key_stored = stored;
+                                }
+                            });
+                        }
                         self.mode = Mode::Setup;
                     }
                 }
@@ -3126,16 +3257,17 @@ impl App {
                 let Some(p) = self.asking.take() else { return };
                 self.secrets.insert(p.account.clone(), text.into());
                 self.rejected.remove(&p.account);
-                let saved = yeda_secrets::set(&p.account, text);
+                let (account, secret) = (p.account.clone(), text.to_string());
+                self.with_store(move || yeda_secrets::set(&account, &secret), |app, saved| match saved {
+                    Ok(()) if app.status == SAVING => app.status = "saved".into(),
+                    Ok(()) => {}
+                    Err(e) => app.status = format!("kept for this session only, not saved: {e:#}"),
+                });
                 if let Some(provider) = crate::websearch::provider_of_account(&p.account) {
                     crate::discover::clear_state(provider);
                 }
-                self.status = "saved".into();
+                self.status = SAVING.into();
                 self.retry(p.retry);
-                // After the retry, so its own status doesn't hide that the secret wasn't saved.
-                if let Err(e) = saved {
-                    self.status = format!("kept for this session only, not saved: {e:#}; {}", self.status);
-                }
             }
             Prompt::Add if !ids::split_ids(text).is_empty() => {
                 // The add prompt itself has already closed; a :discover list stays open.
@@ -3218,11 +3350,14 @@ impl App {
         let key = key.unwrap();
         match yeda_net::llm::refresh(b, &key) {
             Ok(renewed) => {
-                if let Err(e) = yeda_secrets::set(&account, &renewed) {
-                    self.status = format!("kept for this session only, not saved: {e:#}");
-                }
                 self.secrets.insert(account.clone(), renewed.clone());
                 self.rejected.remove(&account);
+                let saved = renewed.clone();
+                self.with_store(move || yeda_secrets::set(&account, &saved), |app, saved| {
+                    if let Err(e) = saved {
+                        app.status = format!("kept for this session only, not saved: {e:#}");
+                    }
+                });
                 Some(renewed)
             }
             Err(e) => {
@@ -3747,7 +3882,7 @@ impl App {
     pub fn busy(&self) -> Vec<&'static str> {
         [
             (self.discover_job.is_some(), "discover"),
-            (self.secret_lookup.is_some(), "secret store"),
+            (self.secret_lookup.is_some() || !self.store_tasks.is_empty(), "secret store"),
             (self.critic_job.is_some(), "critic"),
             (self.assist_job.is_some(), "plan"),
             (self.summarizer.is_some(), "summarize"),
@@ -3878,7 +4013,7 @@ impl App {
         if self.secret_lookup.is_none() {
             let (tx, rx) = mpsc::channel();
             let account = pending.account.clone();
-            std::thread::spawn(move || drop(tx.send(yeda_secrets::stored(&account).map_err(|e| format!("{e:#}")))));
+            on_store_thread(move || drop(tx.send(yeda_secrets::stored(&account).map_err(|e| format!("{e:#}")))));
             self.secret_lookup = Some(SecretLookup { pending, on_missing, confirmed: self.confirmed, rx });
         }
         self.status = SECRET_WAIT.into();
@@ -3910,6 +4045,48 @@ impl App {
             (Ok(None), OnMissing::Say(said)) => self.status = said,
             (Err(e), OnMissing::Say(_)) => self.status = e,
         }
+    }
+
+    /// Runs `work` on the secret store's thread and `then` with its result on the event loop.
+    fn with_store<T: Send + 'static>(&mut self, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut App, T) + Send + 'static) {
+        let (tx, rx) = mpsc::channel();
+        on_store_thread(move || {
+            let result = work();
+            let follow_up: FollowUp = Box::new(move |app| then(app, result));
+            let _ = tx.send(follow_up);
+        });
+        self.store_tasks.push(StoreTask { rx, setup: false });
+    }
+
+    /// Like `with_store`, for the open `:setup` form: closing the form drops `then`.
+    fn with_store_in_setup<T: Send + 'static>(&mut self, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut App, T) + Send + 'static) {
+        self.with_store(work, then);
+        if let Some(task) = self.store_tasks.last_mut() {
+            task.setup = true;
+        }
+    }
+
+    /// Continues what waited on `with_store`; called from the event loop.
+    pub fn poll_store(&mut self) {
+        let mut i = 0;
+        while i < self.store_tasks.len() {
+            match self.store_tasks[i].rx.try_recv() {
+                Err(TryRecvError::Empty) => i += 1,
+                Ok(follow_up) => {
+                    self.store_tasks.remove(i);
+                    follow_up(self);
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.store_tasks.remove(i);
+                    self.status = "the secret store did not answer".into();
+                }
+            }
+        }
+    }
+
+    /// Whether the open `:setup` form waits for the secret store.
+    pub fn setup_waits_for_store(&self) -> bool {
+        self.store_tasks.iter().any(|t| t.setup)
     }
 
     /// Runs `retry` with the approval the command had when it started waiting, such as a plan step's.
@@ -4004,28 +4181,50 @@ impl App {
         items
     }
 
-    /// Every secret the configuration can use, with where each is set.
+    /// Every secret the configuration can use, with where each is set. The secret store is read in
+    /// the background for the ones the session and the environment do not settle.
     fn open_secrets(&mut self) {
-        let items = self.secret_accounts();
-        self.secret_items = items
+        let mut unknown = Vec::new();
+        self.secret_items = self
+            .secret_accounts()
             .into_iter()
             .map(|(account, label)| {
                 let alias = self.alias_of(&account);
-                let status = match yeda_secrets::stored(&account) {
-                    _ if yeda_secrets::from_env(&account, alias.as_deref()).is_some() => "envvar".into(),
-                    _ if self.secrets.contains_key(&account) => "session".into(),
-                    Ok(Some(_)) => "secret service".into(),
-                    Ok(None) => "not set".into(),
-                    Err(e) => {
-                        self.status = format!("{e:#}");
-                        "secret service unavailable".into()
-                    }
+                let status = if yeda_secrets::from_env(&account, alias.as_deref()).is_some() {
+                    "envvar"
+                } else if self.secrets.contains_key(&account) {
+                    "session"
+                } else {
+                    unknown.push(account.clone());
+                    "checking the secret service…"
                 };
-                SecretItem { account, label, status }
+                SecretItem { account, label, status: status.into() }
             })
             .collect();
         self.secret_sel = self.secret_sel.min(self.secret_items.len() - 1);
         self.mode = Mode::Secrets;
+        if unknown.is_empty() {
+            return;
+        }
+        self.status = SECRET_WAIT.into();
+        self.with_store(
+            move || unknown.into_iter().map(|account| (yeda_secrets::stored(&account), account)).collect::<Vec<_>>(),
+            |app, found| {
+                for (found, account) in found {
+                    let status = match found {
+                        Ok(Some(_)) => "secret service",
+                        Ok(None) => "not set",
+                        Err(e) => {
+                            app.status = format!("{e:#}");
+                            "secret service unavailable"
+                        }
+                    };
+                    if let Some(item) = app.secret_items.iter_mut().find(|i| i.account == account) {
+                        item.status = status.into();
+                    }
+                }
+            },
+        );
     }
 
     /// Every secret with the environment variables that can set it, and a note where it has to
@@ -4099,17 +4298,20 @@ impl App {
             }
             KeyCode::Char('d') => {
                 self.secrets.remove(&account);
-                let status = match yeda_secrets::delete(&account) {
-                    Ok(()) => "removed".into(),
-                    Err(e) => format!("{e:#}"),
-                };
                 if let Some(provider) = crate::websearch::provider_of_account(&account) {
                     crate::discover::clear_state(provider);
                 }
-                self.status = status;
-                let status = std::mem::take(&mut self.status);
-                self.open_secrets();
-                self.status = status;
+                self.status = SECRET_WAIT.into();
+                self.with_store(move || yeda_secrets::delete(&account), |app, deleted| {
+                    let status = match deleted {
+                        Ok(()) => "removed".into(),
+                        Err(e) => format!("{e:#}"),
+                    };
+                    if app.mode == Mode::Secrets {
+                        app.open_secrets();
+                    }
+                    app.status = status;
+                });
             }
             KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Normal,
             _ => {}
@@ -5325,6 +5527,46 @@ mod tests {
         app.poll_secret();
         assert_eq!(app.optional_secret("acct", None, super::Retry::Command("help".into())), Some(None));
         assert_eq!(app.query, "zzz");
+    }
+
+    fn poll_store_until_idle(app: &mut super::App) {
+        for _ in 0..200 {
+            app.poll_store();
+            if app.busy().is_empty() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn store_work_finishes_on_the_event_loop_after_the_store_answered() {
+        let mut app = plain_app();
+        app.with_store(|| 7, |app, n| app.query = n.to_string());
+        assert_eq!(app.busy(), vec!["secret store"]);
+        poll_store_until_idle(&mut app);
+        assert_eq!(app.query, "7");
+    }
+
+    #[test]
+    fn closing_the_setup_form_drops_what_it_waited_for() {
+        let mut app = plain_app();
+        app.setup = Some(super::SetupForm::new(super::setup::Kind::Openalex, "", &app.lib));
+        app.with_store_in_setup(|| (), |app, ()| app.query = "late".into());
+        app.with_store(|| (), |app, ()| app.status = "kept".into());
+        app.close_setup();
+        poll_store_until_idle(&mut app);
+        assert_eq!((app.query.as_str(), app.status.as_str()), ("", "kept"));
+    }
+
+    #[test]
+    fn the_secrets_menu_opens_before_the_store_is_read() {
+        let mut app = plain_app();
+        app.open_secrets();
+        assert!(app.mode == super::Mode::Secrets);
+        assert!(app.secret_items.iter().any(|i| i.status.starts_with("checking")));
+        poll_store_until_idle(&mut app);
+        assert!(app.secret_items.iter().all(|i| !i.status.starts_with("checking")));
     }
 
     #[test]
