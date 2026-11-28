@@ -399,6 +399,22 @@ struct FetchJob {
     failed: Vec<(String, String)>,
 }
 
+/// What to do when the secret store has nothing for an account.
+enum OnMissing {
+    Ask,
+    Continue,
+    Say(String),
+}
+
+/// A read of the secret store that has not answered yet.
+struct SecretLookup {
+    pending: PendingSecret,
+    on_missing: OnMissing,
+    rx: Receiver<Result<Option<String>, String>>,
+}
+
+pub const SECRET_WAIT: &str = "waiting for the secret store (unlock it if it asks)…";
+
 struct GraphJob {
     rx: Receiver<citations::Msg>,
     command: String,
@@ -600,6 +616,9 @@ pub struct App {
     /// The next `action` call was confirmed already.
     confirmed: bool,
     discover_job: Option<Receiver<crate::discover::Msg>>,
+    secret_lookup: Option<SecretLookup>,
+    /// Accounts the secret store has nothing for, so an optional key is not looked up again.
+    no_secret: HashSet<String>,
     assist_job: Option<Receiver<Result<(String, yeda_core::llm::Usage), String>>>,
     /// The plan `:do` made, shown until approved or cancelled.
     pub plan: Option<yeda_core::assist::Plan>,
@@ -752,6 +771,8 @@ impl App {
             confirming: None,
             confirmed: false,
             discover_job: None,
+            secret_lookup: None,
+            no_secret: HashSet::new(),
             assist_job: None,
             plan: None,
             plan_queue: Default::default(),
@@ -3165,7 +3186,7 @@ impl App {
             let prompt = format!("{what} for provider '{}', used by {}, sent to {}", b.provider, b.profile, b.url());
             self.secret(&account, &prompt, Retry::Command(command.into())).map(Some)
         } else {
-            Some(yeda_secrets::get_as(&account, b.settings.alias.as_deref()).ok().flatten())
+            self.optional_secret(&account, b.settings.alias.as_deref(), Retry::Command(command.into()))
         };
         got.map(|key| self.renewed_credential(b, account, key))
     }
@@ -3256,18 +3277,6 @@ impl App {
         let Some(key) = self.llm_key(&profile, command) else { return Ok(()) };
         let openalex = self.openalex_key();
         let settings = self.lib.web_search.clone();
-        let mut keys = HashMap::new();
-        for (provider, account) in [
-            (yeda_core::web_search::Provider::Keenable, yeda_secrets::KEENABLE),
-            (yeda_core::web_search::Provider::Exa, yeda_secrets::EXA),
-            (yeda_core::web_search::Provider::Parallel, yeda_secrets::PARALLEL),
-            (yeda_core::web_search::Provider::Firecrawl, yeda_secrets::FIRECRAWL),
-        ] {
-            if let Ok(Some(k)) = yeda_secrets::get(account) {
-                keys.insert(provider, k);
-            }
-        }
-        keys.extend(crate::websearch::searxng_login(&settings));
         // The server is named, since a shared yeda.toml decides where the text goes.
         let server = profile.url().to_string();
         let plural = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
@@ -3279,7 +3288,7 @@ impl App {
             used.push("a description".into());
         }
         self.status = format!("asking {name} at {server} with {}…", used.join(", "));
-        self.discover_job = Some(crate::discover::spawn(crate::discover::Input { profile, key, prompt, from, openalex_key: openalex, settings, keys, cache: self.lib.cache.clone(), fresh }));
+        self.discover_job = Some(crate::discover::spawn(crate::discover::Input { profile, key, prompt, from, openalex_key: openalex, settings, keys: HashMap::new(), cache: self.lib.cache.clone(), fresh }));
         Ok(())
     }
 
@@ -3641,6 +3650,7 @@ impl App {
     pub fn busy(&self) -> Vec<&'static str> {
         [
             (self.discover_job.is_some(), "discover"),
+            (self.secret_lookup.is_some(), "secret store"),
             (self.assist_job.is_some(), "plan"),
             (self.summarizer.is_some(), "summarize"),
             (self.fetch_job.is_some(), "fetch"),
@@ -3736,19 +3746,72 @@ impl App {
             return Some(s.clone());
         }
         if !self.rejected.contains(account) {
-            match yeda_secrets::stored(account) {
-                Ok(Some(s)) => {
-                    self.secrets.insert(account.into(), s.clone());
-                    return Some(s);
-                }
-                Ok(None) => {}
-                Err(e) => self.status = format!("{e:#}; "),
-            }
+            self.start_secret_lookup(PendingSecret { account: account.into(), label: label.into(), retry }, OnMissing::Ask);
+            return None;
         }
-        self.asking = Some(PendingSecret { account: account.into(), label: label.into(), retry });
+        self.ask_secret(PendingSecret { account: account.into(), label: label.into(), retry });
+        None
+    }
+
+    /// An optional secret, such as a key a provider may or may not have: `Some(None)` once the
+    /// secret store is known to have none. `None` while it is being read.
+    fn optional_secret(&mut self, account: &str, alias: Option<&str>, retry: Retry) -> Option<Option<String>> {
+        if let Some(s) = yeda_secrets::from_env(account, alias) {
+            return Some(Some(s));
+        }
+        if let Some(s) = self.secrets.get(account) {
+            return Some(Some(s.clone()));
+        }
+        if self.no_secret.contains(account) {
+            return Some(None);
+        }
+        self.start_secret_lookup(PendingSecret { account: account.into(), label: String::new(), retry }, OnMissing::Continue);
+        None
+    }
+
+    fn ask_secret(&mut self, pending: PendingSecret) {
+        self.asking = Some(pending);
         self.input.clear();
         self.mode = Mode::Prompt(Prompt::Secret);
-        None
+    }
+
+    /// Reads the secret store in the background: it can wait on an unlock prompt, and the event loop must keep drawing meanwhile.
+    fn start_secret_lookup(&mut self, pending: PendingSecret, on_missing: OnMissing) {
+        if self.secret_lookup.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let account = pending.account.clone();
+            std::thread::spawn(move || drop(tx.send(yeda_secrets::stored(&account).map_err(|e| format!("{e:#}")))));
+            self.secret_lookup = Some(SecretLookup { pending, on_missing, rx });
+        }
+        self.status = SECRET_WAIT.into();
+    }
+
+    /// Continues what waited for the secret store; called from the event loop.
+    pub fn poll_secret(&mut self) {
+        let Some(lookup) = &self.secret_lookup else { return };
+        let found = match lookup.rx.try_recv() {
+            Ok(found) => found,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("the secret store did not answer".into()),
+        };
+        let SecretLookup { pending, on_missing, .. } = self.secret_lookup.take().unwrap();
+        match (found, on_missing) {
+            (Ok(Some(secret)), _) => {
+                self.secrets.insert(pending.account, secret);
+                self.retry(pending.retry);
+            }
+            (Ok(None), OnMissing::Ask) => self.ask_secret(pending),
+            (Err(e), OnMissing::Ask) => {
+                self.status = format!("{e}; ");
+                self.ask_secret(pending);
+            }
+            (Ok(None) | Err(_), OnMissing::Continue) => {
+                self.no_secret.insert(pending.account);
+                self.retry(pending.retry);
+            }
+            (Ok(None), OnMissing::Say(said)) => self.status = said,
+            (Err(e), OnMissing::Say(_)) => self.status = e,
+        }
     }
 
     /// The alias of the provider or WebDAV location whose secret is `account`.
@@ -3768,17 +3831,13 @@ impl App {
         if let Some(s) = yeda_secrets::from_env(&account, None).or_else(|| self.secrets.get(&account).cloned()) {
             return Some(s);
         }
-        match yeda_secrets::stored(&account) {
-            Ok(Some(s)) if !self.rejected.contains(&account) => Some(s),
-            Ok(_) => {
-                self.status = format!("{name} is not signed in to {}; run :setup storage", remote.label());
-                None
-            }
-            Err(e) => {
-                self.status = format!("{e:#}");
-                None
-            }
+        let said = format!("{name} is not signed in to {}; run :setup storage", remote.label());
+        if self.rejected.contains(&account) {
+            self.status = said;
+            return None;
         }
+        self.start_secret_lookup(PendingSecret { account, label: String::new(), retry }, OnMissing::Say(said));
+        None
     }
 
     /// What to tell the user when the server turned down the secret of `account`. An environment
@@ -5119,6 +5178,47 @@ mod tests {
     fn plain_app() -> super::App {
         let lib = yeda_core::library::Library::parse(None, None, [("a".to_string(), "title = \"A\"\n".to_string())], None).unwrap();
         super::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap())
+    }
+
+    #[test]
+    fn a_secret_read_leaves_the_event_loop_free_and_then_asks() {
+        let mut app = plain_app();
+        assert!(app.secret("provider:test:https://example.test", "API key", super::Retry::Command("help".into())).is_none());
+        assert!(app.mode == super::Mode::Normal);
+        assert_eq!((app.status.as_str(), app.busy()), (super::SECRET_WAIT, vec!["secret store"]));
+        for _ in 0..200 {
+            app.poll_secret();
+            if app.mode != super::Mode::Normal {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(matches!(app.mode, super::Mode::Prompt(super::Prompt::Secret)) && app.busy().is_empty());
+    }
+
+    #[test]
+    fn a_secret_that_arrives_is_kept_and_the_command_runs_again() {
+        let mut app = plain_app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(Some("k".to_string()))).unwrap();
+        let pending = super::PendingSecret { account: "acct".into(), label: String::new(), retry: super::Retry::Command("search zzz".into()) };
+        app.secret_lookup = Some(super::SecretLookup { pending, on_missing: super::OnMissing::Ask, rx });
+        app.poll_secret();
+        assert_eq!(app.secrets.get("acct").map(String::as_str), Some("k"));
+        assert_eq!(app.query, "zzz");
+        assert!(app.busy().is_empty());
+    }
+
+    #[test]
+    fn a_missing_optional_secret_is_remembered_and_the_command_runs_without_it() {
+        let mut app = plain_app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(None)).unwrap();
+        let pending = super::PendingSecret { account: "acct".into(), label: String::new(), retry: super::Retry::Command("search zzz".into()) };
+        app.secret_lookup = Some(super::SecretLookup { pending, on_missing: super::OnMissing::Continue, rx });
+        app.poll_secret();
+        assert_eq!(app.optional_secret("acct", None, super::Retry::Command("help".into())), Some(None));
+        assert_eq!(app.query, "zzz");
     }
 
     #[test]
