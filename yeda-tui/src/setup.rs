@@ -101,6 +101,11 @@ fn preset(name: &str) -> Option<&'static Provider> {
     yeda_core::llm::preset(&name.trim().to_lowercase())
 }
 
+/// The preset proxy `typed` names, whatever its case.
+fn proxy_named(typed: &str) -> Option<&'static str> {
+    yeda_core::fulltext::proxy_preset_names().find(|n| n.eq_ignore_ascii_case(typed.trim()))
+}
+
 fn auth_of(name: &str) -> Auth {
     match name {
         "oauth" => Auth::Oauth,
@@ -273,17 +278,17 @@ impl SetupForm {
     pub fn locked(&self, field: usize) -> bool {
         match self.kind {
             Kind::Provider => (2..=4).contains(&field) && preset(&self.values[1]).is_some(),
-            Kind::Proxy => (1..=2).contains(&field) && yeda_core::fulltext::proxy_preset(&self.values[0].trim().to_lowercase()).is_some(),
+            Kind::Proxy => (1..=2).contains(&field) && proxy_named(&self.values[0]).is_some(),
             _ => false,
         }
     }
 
     /// A preset proxy fills the name and URL with its own; moving off one clears its name, which yours may not take.
     pub fn proxy_changed(&mut self) {
-        match yeda_core::fulltext::proxy_preset(&self.values[0].trim().to_lowercase()) {
-            Some(url) => {
-                self.values[1] = self.values[0].trim().to_lowercase();
-                self.values[2] = url.into();
+        match proxy_named(&self.values[0]) {
+            Some(name) => {
+                self.values[1] = name.into();
+                self.values[2] = yeda_core::fulltext::proxy_preset(name).unwrap().into();
             }
             None if yeda_core::fulltext::proxy_preset(self.values[1].trim()).is_some() => self.values[1].clear(),
             None => {}
@@ -550,8 +555,8 @@ impl SetupForm {
             }
             Kind::Reference => unreachable!(),
             Kind::Proxy => {
-                let (name, url) = match yeda_core::fulltext::proxy_preset(&v[0].to_lowercase()) {
-                    Some(url) => (v[0].to_lowercase(), url),
+                let (name, url) = match proxy_named(&v[0]) {
+                    Some(name) => (name.to_string(), yeda_core::fulltext::proxy_preset(name).unwrap()),
                     None if v[0].is_empty() || v[0].eq_ignore_ascii_case(CUSTOM) => (v[1].to_string(), v[2]),
                     None => bail!("no preset '{}'; pick one, or custom", v[0]),
                 };
@@ -1121,9 +1126,9 @@ mod tests {
         assert!(f.section().is_err(), "no proxy chosen");
         f.values = ["ltu", "", ""].map(String::from).to_vec();
         f.proxy_changed();
-        assert_eq!(f.values, ["ltu", "ltu", "https://proxy.lib.ltu.se/login?url={url}"]);
+        assert_eq!(f.values, ["LTU", "LTU", "https://proxy.lib.ltu.se/login?url={url}"]);
         assert!(f.locked(1) && f.locked(2));
-        assert_eq!(list(&f), ["ltu"]);
+        assert_eq!(list(&f), ["LTU"]);
         f.values = ["custom", "home", "https://q.example.edu/"].map(String::from).to_vec();
         assert!(!f.locked(1) && !f.locked(2));
         assert!(f.section().unwrap_err().to_string().contains("{url}"));
@@ -1132,14 +1137,14 @@ mod tests {
         f.values[2] = "https://q.example.edu/?url={url}".into();
         let (t, _) = f.section().unwrap();
         assert_eq!(t["proxy"]["home"].as_str(), Some("https://q.example.edu/?url={url}"));
-        f.values[1] = "ltu".into();
+        f.values[1] = "LTU".into();
         assert!(f.section().unwrap_err().to_string().contains("preset"));
         f.values[1] = " ".into();
         assert!(f.section().is_err());
 
-        let cfg = "[fulltext]\nproxies = [\"ltu\", \"home\"]\n[fulltext.proxy]\nhome = \"https://p.example.edu/?url={url}\"\nspare = \"https://s.example.edu/?url={url}\"\n";
+        let cfg = "[fulltext]\nproxies = [\"LTU\", \"home\"]\n[fulltext.proxy]\nhome = \"https://p.example.edu/?url={url}\"\nspare = \"https://s.example.edu/?url={url}\"\n";
         let lib = Library::parse(Some(cfg), None, [], None).unwrap();
-        assert_eq!(entries(Kind::Proxy, &lib), [("ltu".to_string(), "preset · https://proxy.lib.ltu.se/login?url={url}".to_string()), ("home".into(), "https://p.example.edu/?url={url}".into())]);
+        assert_eq!(entries(Kind::Proxy, &lib), [("LTU".to_string(), "preset · https://proxy.lib.ltu.se/login?url={url}".to_string()), ("home".into(), "https://p.example.edu/?url={url}".into())]);
         let mut f = SetupForm::new(Kind::Proxy, "home", &lib);
         assert_eq!(f.values, ["custom", "home", "https://p.example.edu/?url={url}"]);
         f.values[1] = "campus".into();
@@ -1147,14 +1152,14 @@ mod tests {
         let (t, _) = f.section().unwrap();
         let names: Vec<_> = t["proxy"].as_table().unwrap().keys().collect();
         assert_eq!(names, ["campus", "spare"], "a rename keeps the other proxies and drops the old name");
-        assert_eq!(list(&f), ["ltu", "campus"]);
+        assert_eq!(list(&f), ["LTU", "campus"]);
         let mut dup = SetupForm::new(Kind::Proxy, "", &lib);
         dup.values = ["ltu", "", ""].map(String::from).to_vec();
         dup.proxy_changed();
         assert!(dup.section().unwrap_err().to_string().contains("already"));
         let yeda_core::Effect::Write { bytes, .. } = lib.remove_config_entry(yeda_core::library::ConfigEntry::Proxy, "home").unwrap() else { panic!() };
         let left = Library::parse(Some(std::str::from_utf8(&bytes).unwrap()), None, [], None).unwrap();
-        assert_eq!((left.fulltext.proxies, left.fulltext.proxy.keys().cloned().collect::<Vec<_>>()), (vec!["ltu".to_string()], vec!["spare".to_string()]));
+        assert_eq!((left.fulltext.proxies, left.fulltext.proxy.keys().cloned().collect::<Vec<_>>()), (vec!["LTU".to_string()], vec!["spare".to_string()]));
         assert!(lib.remove_config_entry(yeda_core::library::ConfigEntry::Proxy, "nowhere").is_err());
     }
 

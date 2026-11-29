@@ -403,15 +403,15 @@ mod tests {
         for name in proxy_preset_names() {
             check_proxy_url(proxy_preset(name).unwrap()).unwrap();
         }
-        let mut s = Settings { proxies: vec!["ltu".into(), "home".into()], ..Default::default() };
+        let mut s = Settings { proxies: vec!["LTU".into(), "home".into()], ..Default::default() };
         s.proxy.insert("home".into(), "https://p.example.edu/login?url={url}".into());
         assert_eq!(s.proxy_urls().unwrap(), ["https://proxy.lib.ltu.se/login?url={url}", "https://p.example.edu/login?url={url}"]);
         s.proxies.push("nowhere".into());
-        assert!(s.proxy_urls().unwrap_err().to_string().contains("ltu"));
+        assert!(s.proxy_urls().unwrap_err().to_string().contains("LTU"));
         s.proxies.pop();
-        s.proxy.insert("ltu".into(), "https://p.example.edu/?url={url}".into());
+        s.proxy.insert("LTU".into(), "https://p.example.edu/?url={url}".into());
         assert!(s.proxy_urls().unwrap_err().to_string().contains("preset"));
-        s.proxy.remove("ltu");
+        s.proxy.remove("LTU");
         s.proxy.insert("home".into(), "http://p.example.edu/?url={url}".into());
         assert!(s.proxy_urls().is_err());
         s.proxy.insert("home".into(), "https://p.example.edu/".into());

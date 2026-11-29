@@ -183,7 +183,7 @@ FETCHING PDFS  ( :fetch [location] )
 
     [fulltext]
     location = "papers"                                  # where PDFs go
-    proxies = ["ltu", "home"]            # in order; a preset's name, or your own:
+    proxies = ["LTU", "home"]            # in order; a preset's name, or your own:
     # downloads = "~/yeda-downloads"   the window's own download folder
 
     [fulltext.proxy]
