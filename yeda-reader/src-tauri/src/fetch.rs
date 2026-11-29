@@ -18,6 +18,8 @@ pub struct Job {
     /// Absolute; downloads are saved here.
     pub downloads: PathBuf,
     pub settings: Settings,
+    /// `settings.proxies` as URLs with `{url}`.
+    pub proxies: Vec<String>,
     pub papers: Vec<Paper>,
 }
 
@@ -118,7 +120,7 @@ pub fn run(job: Job) {
                 true,
                 &[&MenuItem::with_id(app, "skip", "Skip this paper", true, None::<&str>)?, &MenuItem::with_id(app, "stop", "Stop", true, None::<&str>)?],
             )?;
-            if job.settings.proxies.len() > 1 {
+            if job.proxies.len() > 1 {
                 fetch.prepend(&MenuItem::with_id(app, "next", "Try the next proxy", true, None::<&str>)?)?;
             }
             let menu = Menu::with_items(app, &[&fetch])?;
@@ -181,7 +183,7 @@ pub fn run(job: Job) {
 }
 
 fn drive(window: &WebviewWindow, job: &Job, rx: &Receiver<Event>, fetching_file: &Mutex<String>) {
-    let proxies: Vec<Option<&str>> = match job.settings.proxies.as_slice() {
+    let proxies: Vec<Option<&str>> = match job.proxies.as_slice() {
         [] => vec![None],
         list => list.iter().map(|p| Some(p.as_str())).collect(),
     };

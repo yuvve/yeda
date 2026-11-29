@@ -15,6 +15,8 @@ pub enum ConfigEntry {
     Llm,
     Location,
     Table,
+    /// An entry of `[fulltext] proxies`, named by the entry itself.
+    Proxy,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -360,6 +362,7 @@ impl Library {
         for (name, p) in &lib.providers {
             p.check().with_context(|| format!("providers.{name}"))?;
         }
+        lib.fulltext.proxy_urls().context("fulltext.proxies")?;
         crate::check_aliases(lib.providers.iter().map(|(n, p)| (n.as_str(), p.url(), p.alias.as_deref()))).context("providers")?;
         let dav_aliases = lib.remotes.iter().filter_map(|(n, r)| match r {
             Remote::Webdav(d) => Some((n.as_str(), d.url.as_str(), d.alias.as_deref())),
@@ -383,6 +386,26 @@ impl Library {
         Ok(Effect::write(CONFIG, toml::to_string(&self.shared)?))
     }
 
+    fn remove_proxy(&self, name: &str) -> Result<Effect> {
+        let mut shared = self.shared.clone();
+        let fulltext = config_section(&mut shared, "fulltext")?;
+        let proxies = fulltext.get_mut("proxies").and_then(toml::Value::as_array_mut);
+        let Some(proxies) = proxies.filter(|p| p.iter().any(|e| e.as_str() == Some(name))) else {
+            bail!("no proxy '{name}' under [fulltext] proxies in {CONFIG}");
+        };
+        proxies.retain(|e| e.as_str() != Some(name));
+        if proxies.is_empty() {
+            fulltext.remove("proxies");
+        }
+        if let Some(own) = fulltext.get_mut("proxy").and_then(toml::Value::as_table_mut) {
+            own.remove(name);
+            if own.is_empty() {
+                fulltext.remove("proxy");
+            }
+        }
+        Ok(Effect::write(CONFIG, toml::to_string(&shared)?))
+    }
+
     pub fn remove_config_entry(&self, entry: ConfigEntry, name: &str) -> Result<Effect> {
         let section = match entry {
             ConfigEntry::Provider => {
@@ -399,6 +422,7 @@ impl Library {
                 "locations"
             }
             ConfigEntry::Table => "tables",
+            ConfigEntry::Proxy => return self.remove_proxy(name),
         };
         let mut shared = self.shared.clone();
         let removed = shared.get_mut(section).and_then(toml::Value::as_table_mut).and_then(|entries| entries.remove(name));

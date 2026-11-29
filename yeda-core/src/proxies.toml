@@ -1,0 +1,4 @@
+# The library proxies yeda knows: `[fulltext] proxies = ["<name>"]` picks one. {url} is where
+# the paper's address goes. Your own go under `[fulltext.proxy]` as name = "<url>".
+
+LTU = "https://proxy.lib.ltu.se/login?url={url}"
