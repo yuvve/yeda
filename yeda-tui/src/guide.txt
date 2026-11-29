@@ -187,7 +187,8 @@ FETCHING PDFS  ( :fetch [location] )
     # downloads = "~/yeda-downloads"   the window's own download folder
 
   A proxy is a preset's name (ltu) or its URL with {url} where the paper's
-  address goes. :setup proxy sets the proxies in a form.
+  address goes. :setup proxy lists them, to add (a preset or your own), edit
+  a custom one or delete.
 
 THE COMMAND LINE  ( : )
 

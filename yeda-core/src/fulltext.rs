@@ -41,10 +41,15 @@ pub fn proxy_preset_names() -> impl Iterator<Item = &'static str> {
     proxy_presets().keys().map(String::as_str)
 }
 
+/// The URL of the preset proxy `name`.
+pub fn proxy_preset(name: &str) -> Option<&'static str> {
+    proxy_presets().get(name).map(String::as_str)
+}
+
 /// The URL a `proxies` entry stands for. You log in to the proxy in the fetch window, so its URL must be https.
 pub fn proxy_url(entry: &str) -> Result<String> {
     if !entry.contains("{url}") {
-        return proxy_presets().get(entry).cloned().with_context(|| format!("no proxy '{entry}'; the presets are {}, or give a URL with {{url}} where the paper's address goes", proxy_preset_names().collect::<Vec<_>>().join(", ")));
+        return proxy_preset(entry).map(String::from).with_context(|| format!("no proxy '{entry}'; the presets are {}, or give a URL with {{url}} where the paper's address goes", proxy_preset_names().collect::<Vec<_>>().join(", ")));
     }
     crate::require_https(entry)?;
     Ok(entry.to_string())

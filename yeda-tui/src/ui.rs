@@ -702,6 +702,7 @@ fn draw_setup_pick(f: &mut Frame, app: &App, main: Rect) {
         .options
         .iter()
         .map(|o| match o.new {
+            true if picker.kind == Kind::Proxy => ListItem::new(format!("{gutter}+ add a proxy")),
             true => ListItem::new(format!("{gutter}+ new {} \"{}\"", crate::setup::kind_name(picker.kind), o.name)),
             false => {
                 let style = Style::new().fg(Color::Yellow).bold();

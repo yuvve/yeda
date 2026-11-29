@@ -15,6 +15,8 @@ pub enum ConfigEntry {
     Llm,
     Location,
     Table,
+    /// An entry of `[fulltext] proxies`, named by the entry itself.
+    Proxy,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -384,6 +386,20 @@ impl Library {
         Ok(Effect::write(CONFIG, toml::to_string(&self.shared)?))
     }
 
+    fn remove_proxy(&self, name: &str) -> Result<Effect> {
+        let mut shared = self.shared.clone();
+        let fulltext = config_section(&mut shared, "fulltext")?;
+        let proxies = fulltext.get_mut("proxies").and_then(toml::Value::as_array_mut);
+        let Some(proxies) = proxies.filter(|p| p.iter().any(|e| e.as_str() == Some(name))) else {
+            bail!("no proxy '{name}' under [fulltext] proxies in {CONFIG}");
+        };
+        proxies.retain(|e| e.as_str() != Some(name));
+        if proxies.is_empty() {
+            fulltext.remove("proxies");
+        }
+        Ok(Effect::write(CONFIG, toml::to_string(&shared)?))
+    }
+
     pub fn remove_config_entry(&self, entry: ConfigEntry, name: &str) -> Result<Effect> {
         let section = match entry {
             ConfigEntry::Provider => {
@@ -400,6 +416,7 @@ impl Library {
                 "locations"
             }
             ConfigEntry::Table => "tables",
+            ConfigEntry::Proxy => return self.remove_proxy(name),
         };
         let mut shared = self.shared.clone();
         let removed = shared.get_mut(section).and_then(toml::Value::as_table_mut).and_then(|entries| entries.remove(name));
