@@ -518,6 +518,8 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
     lines.push(Line::raw(""));
     let hint = if form.sign_in_url.is_some() {
         "waiting for you to finish signing in in the browser…".to_string()
+    } else if form.testing && app.setup_waits_for_store() {
+        crate::app::SECRET_WAIT.to_string()
     } else if form.testing {
         "testing the connection…".to_string()
     } else {

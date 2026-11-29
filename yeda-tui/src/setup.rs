@@ -688,7 +688,7 @@ pub fn profile_credential(
     providers: &BTreeMap<String, Provider>,
     name: &str,
     p: &Profile,
-    lookup: impl Fn(&str) -> Result<Option<String>>,
+    lookup: impl FnOnce(&str) -> Result<Option<String>>,
 ) -> Result<(Bound, Option<String>)> {
     let bound = bind(providers, name, p)?;
     let key = lookup(&yeda_secrets::provider_account(&bound.provider, bound.url()))?;
