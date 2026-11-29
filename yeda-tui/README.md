@@ -20,7 +20,7 @@ yeda                  # open it
 A PDF reader based on Zotero's: highlights, underlines, notes, text, image areas and ink, saved in the library next to the paper, so the Android app shows them too. Column mode reads two-column papers one column at a time.
 
 ## Follow the citations
-![Citation graph](screenshots/graph.png)
+![Citation graph](screenshots/graph.gif)
 
 `:graph` lays out what the selected papers cite and what cites them, by year, from OpenAlex. Papers outside the library can be added from it. `:graph tags` and `:graph col <column>` cluster papers by tags or by a table column.
 
@@ -30,14 +30,12 @@ A PDF reader based on Zotero's: highlights, underlines, notes, text, image areas
 One row per paper, one column per question, filled in by an LLM (`:summarize`). The LLM reuses values other papers already have, so a column like `group` sorts papers into shared topics. Tables export to CSV (`:export`) and import back (`yeda import-table`).
 
 ## Discover papers
-![Describe what to look for](screenshots/discover-query.png)
-
-![Discovery results with relevance notes](screenshots/discover-results.png)
+![Discovering papers](screenshots/discover.gif)
 
 `:discover` searches the web and arXiv for papers matching a description or similar to the marked ones. Review the model's relevance notes and add the papers you want to keep.
 
 ## Ask in plain words
-![A :do plan](screenshots/do.png)
+![A :do plan, approved and run](screenshots/do.gif)
 
 `:do` turns a request like "add arXiv 2006.11239 to phd/related-work, tag it diffusion and fetch its PDF" into yeda commands. You approve the plan before it runs, and one undo takes all of it back.
 
