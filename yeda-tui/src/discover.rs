@@ -75,6 +75,7 @@ pub fn spawn(mut input: Input) -> Receiver<Msg> {
         let progress = tx.clone();
         let _ = progress.send(Msg::Progress(crate::app::SECRET_WAIT.into()));
         input.keys = crate::websearch::provider_keys(&input.settings);
+        let _ = progress.send(Msg::Progress(String::new()));
         let result = run(&input, &|line| drop(progress.send(Msg::Progress(line))));
         let _ = tx.send(Msg::Done(result));
     });

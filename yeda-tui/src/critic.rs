@@ -41,6 +41,7 @@ pub fn spawn(mut input: Input) -> Receiver<Msg> {
     std::thread::spawn(move || {
         let _ = tx.send(Msg::Progress(crate::app::SECRET_WAIT.into()));
         input.search.keys = crate::websearch::provider_keys(&input.search.settings);
+        let _ = tx.send(Msg::Progress(String::new()));
         let result = run(&mut input, &|line| drop(tx.send(Msg::Progress(line))));
         let _ = tx.send(Msg::Done(result.map_err(|e| format!("{e:#}"))));
     });
