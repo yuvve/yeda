@@ -397,6 +397,12 @@ impl Library {
         if proxies.is_empty() {
             fulltext.remove("proxies");
         }
+        if let Some(own) = fulltext.get_mut("proxy").and_then(toml::Value::as_table_mut) {
+            own.remove(name);
+            if own.is_empty() {
+                fulltext.remove("proxy");
+            }
+        }
         Ok(Effect::write(CONFIG, toml::to_string(&shared)?))
     }
 

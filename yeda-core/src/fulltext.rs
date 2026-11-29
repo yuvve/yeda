@@ -12,8 +12,10 @@ use std::sync::LazyLock;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Library proxies, tried in order: a preset's name, or a URL with `{url}` for the address to open through it.
+    /// Library proxies by name, tried in order: a preset's or one of `proxy`.
     pub proxies: Vec<String>,
+    /// Proxies of your own: name → URL with `{url}` for the address to open through it.
+    pub proxy: BTreeMap<String, String>,
     /// The `[locations]` entry fetched PDFs are attached to.
     pub location: Option<String>,
     /// Where the bundled browser saves downloads; clients have a default.
@@ -23,9 +25,19 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// `proxies` as URLs with `{url}`.
+    /// `proxies` as URLs with `{url}`; every `[fulltext.proxy]` entry is checked too.
     pub fn proxy_urls(&self) -> Result<Vec<String>> {
-        self.proxies.iter().map(|p| proxy_url(p)).collect()
+        for (name, url) in &self.proxy {
+            anyhow::ensure!(proxy_preset(name).is_none(), "proxy '{name}' is a preset; give yours another name");
+            check_proxy_url(url).with_context(|| format!("fulltext.proxy.{name}"))?;
+        }
+        self.proxies.iter().map(|name| self.proxy_url(name)).collect()
+    }
+
+    /// The URL of the proxy `name`: one of `[fulltext.proxy]`, else a preset.
+    pub fn proxy_url(&self, name: &str) -> Result<String> {
+        let url = self.proxy.get(name).map(String::as_str).or_else(|| proxy_preset(name));
+        url.map(String::from).with_context(|| format!("no proxy '{name}'; the presets are {}, or define it under [fulltext.proxy]", proxy_preset_names().collect::<Vec<_>>().join(", ")))
     }
 }
 
@@ -46,13 +58,10 @@ pub fn proxy_preset(name: &str) -> Option<&'static str> {
     proxy_presets().get(name).map(String::as_str)
 }
 
-/// The URL a `proxies` entry stands for. You log in to the proxy in the fetch window, so its URL must be https.
-pub fn proxy_url(entry: &str) -> Result<String> {
-    if !entry.contains("{url}") {
-        return proxy_preset(entry).map(String::from).with_context(|| format!("no proxy '{entry}'; the presets are {}, or give a URL with {{url}} where the paper's address goes", proxy_preset_names().collect::<Vec<_>>().join(", ")));
-    }
-    crate::require_https(entry)?;
-    Ok(entry.to_string())
+/// Refuses a proxy URL without `{url}` for the paper's address, or one that is not https: you log in to the proxy in the fetch window.
+pub fn check_proxy_url(url: &str) -> Result<()> {
+    anyhow::ensure!(url.contains("{url}"), "{url}: a proxy has {{url}} where the paper's address goes");
+    crate::require_https(url)
 }
 
 /// Publishers whose PDF sits at a URL built from the DOI.
@@ -390,15 +399,22 @@ mod tests {
     }
 
     #[test]
-    fn resolves_proxy_entries() {
+    fn resolves_proxy_names() {
         for name in proxy_preset_names() {
-            let url = proxy_url(name).unwrap();
-            assert!(url.starts_with("https://") && url.contains("{url}"), "{name}");
+            check_proxy_url(proxy_preset(name).unwrap()).unwrap();
         }
-        assert_eq!(proxy_url("ltu").unwrap(), "https://proxy.lib.ltu.se/login?url={url}");
-        assert_eq!(proxy_url("https://p.example.edu/login?url={url}").unwrap(), "https://p.example.edu/login?url={url}");
-        assert!(proxy_url("nowhere").unwrap_err().to_string().contains("ltu"));
-        assert!(proxy_url("http://p.example.edu/?url={url}").is_err());
-        assert!(proxy_url("https://p.example.edu/").is_err());
+        let mut s = Settings { proxies: vec!["ltu".into(), "home".into()], ..Default::default() };
+        s.proxy.insert("home".into(), "https://p.example.edu/login?url={url}".into());
+        assert_eq!(s.proxy_urls().unwrap(), ["https://proxy.lib.ltu.se/login?url={url}", "https://p.example.edu/login?url={url}"]);
+        s.proxies.push("nowhere".into());
+        assert!(s.proxy_urls().unwrap_err().to_string().contains("ltu"));
+        s.proxies.pop();
+        s.proxy.insert("ltu".into(), "https://p.example.edu/?url={url}".into());
+        assert!(s.proxy_urls().unwrap_err().to_string().contains("preset"));
+        s.proxy.remove("ltu");
+        s.proxy.insert("home".into(), "http://p.example.edu/?url={url}".into());
+        assert!(s.proxy_urls().is_err());
+        s.proxy.insert("home".into(), "https://p.example.edu/".into());
+        assert!(s.proxy_urls().is_err());
     }
 }

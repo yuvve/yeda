@@ -70,6 +70,8 @@ pub struct SetupForm {
     pub key_stored: bool,
     /// `[fulltext] proxies` as they were when the form opened; a proxy form saves the whole list.
     proxies: Vec<String>,
+    /// `[fulltext.proxy]`, likewise.
+    own: BTreeMap<String, String>,
     /// A table's columns that have description fields now, and every description typed, by column.
     shown: Vec<String>,
     described: BTreeMap<String, String>,
@@ -175,10 +177,10 @@ impl SetupForm {
             Kind::Openalex => vec![String::new()],
             Kind::Keenable | Kind::Exa | Kind::Parallel | Kind::Firecrawl => vec![String::new()],
             Kind::Searxng => vec![lib.web_search.searxng_url.clone().unwrap_or_default(), String::new(), String::new()],
-            Kind::Proxy => match yeda_core::fulltext::proxy_preset(name) {
-                Some(url) => vec![name.into(), url.into()],
-                None if name.is_empty() => vec![String::new(), String::new()],
-                None => vec![CUSTOM.into(), name.into()],
+            Kind::Proxy => match (yeda_core::fulltext::proxy_preset(name), lib.fulltext.proxy.get(name)) {
+                (Some(url), _) => vec![name.into(), name.into(), url.into()],
+                (None, Some(url)) => vec![CUSTOM.into(), name.into(), url.clone()],
+                (None, None) => vec![String::new(), name.into(), String::new()],
             },
             Kind::Table => vec![name.into(), lib.tables.get(name).map(|t| t.columns.join(", ")).unwrap_or_default()],
             Kind::Reference => {
@@ -213,8 +215,8 @@ impl SetupForm {
         };
         let described = if kind == Kind::Table { lib.tables.get(name).map(|t| t.describe.clone()).unwrap_or_default() } else { BTreeMap::new() };
         let origin = lib.providers.get(name).filter(|_| kind == Kind::Provider).map(|p| (name.to_string(), p.url().to_string()));
-        let proxies = lib.fulltext.proxies.clone();
-        let mut form = SetupForm { kind, values, sel, testing: false, old, sign_in_url: None, code_link: None, origin, confirm_move: false, moving_confirmed: false, key_stored: false, proxies, shown: Vec::new(), described };
+        let (proxies, own) = (lib.fulltext.proxies.clone(), lib.fulltext.proxy.clone());
+        let mut form = SetupForm { kind, values, sel, testing: false, old, sign_in_url: None, code_link: None, origin, confirm_move: false, moving_confirmed: false, key_stored: false, proxies, own, shown: Vec::new(), described };
         form.sync_columns();
         form
     }
@@ -271,15 +273,20 @@ impl SetupForm {
     pub fn locked(&self, field: usize) -> bool {
         match self.kind {
             Kind::Provider => (2..=4).contains(&field) && preset(&self.values[1]).is_some(),
-            Kind::Proxy => field == 1 && yeda_core::fulltext::proxy_preset(&self.values[0].trim().to_lowercase()).is_some(),
+            Kind::Proxy => (1..=2).contains(&field) && yeda_core::fulltext::proxy_preset(&self.values[0].trim().to_lowercase()).is_some(),
             _ => false,
         }
     }
 
-    /// A preset proxy fills the URL with its own.
+    /// A preset proxy fills the name and URL with its own; moving off one clears its name, which yours may not take.
     pub fn proxy_changed(&mut self) {
-        if let Some(url) = yeda_core::fulltext::proxy_preset(&self.values[0].trim().to_lowercase()) {
-            self.values[1] = url.into();
+        match yeda_core::fulltext::proxy_preset(&self.values[0].trim().to_lowercase()) {
+            Some(url) => {
+                self.values[1] = self.values[0].trim().to_lowercase();
+                self.values[2] = url.into();
+            }
+            None if yeda_core::fulltext::proxy_preset(self.values[1].trim()).is_some() => self.values[1].clear(),
+            None => {}
         }
     }
 
@@ -291,7 +298,7 @@ impl SetupForm {
             Kind::Provider => vec!["alias", "preset", "protocol", "base_url", "auth"],
             Kind::Llm => vec!["documents", "structured_output"],
             Kind::Table => vec!["describe"],
-            Kind::Proxy => vec!["proxies"],
+            Kind::Proxy => vec!["proxies", "proxy"],
             Kind::Storage => vec!["kind", "url", "user", "alias", "folder"],
             _ => vec![],
         }
@@ -307,7 +314,8 @@ impl SetupForm {
             }
             Kind::Proxy => &[
                 ("Proxy", "a preset, or custom for a proxy of your own; they are tried in the order of the list"),
-                ("URL", if self.locked(1) { "the preset's" } else { "https, with {url} where the paper's address goes" }),
+                ("Name", if self.locked(1) { "the preset's" } else { "names it in the list" }),
+                ("URL", if self.locked(2) { "the preset's" } else { "https, with {url} where the paper's address goes" }),
             ],
             Kind::Provider => {
                 let token = match auth_of(&self.values[4]) {
@@ -542,27 +550,38 @@ impl SetupForm {
             }
             Kind::Reference => unreachable!(),
             Kind::Proxy => {
-                let kind = v[0].to_lowercase();
-                let entry = if yeda_core::fulltext::proxy_preset(&kind).is_some() {
-                    kind
-                } else if kind.is_empty() || kind == CUSTOM {
-                    if !v[1].contains("{url}") {
-                        bail!("give the proxy's URL, with {{url}} where the paper's address goes");
-                    }
-                    v[1].to_string()
-                } else {
-                    bail!("no preset '{}'; pick one, or custom", v[0]);
+                let (name, url) = match yeda_core::fulltext::proxy_preset(&v[0].to_lowercase()) {
+                    Some(url) => (v[0].to_lowercase(), url),
+                    None if v[0].is_empty() || v[0].eq_ignore_ascii_case(CUSTOM) => (v[1].to_string(), v[2]),
+                    None => bail!("no preset '{}'; pick one, or custom", v[0]),
                 };
-                yeda_core::fulltext::proxy_url(&entry)?;
+                if name.is_empty() {
+                    bail!("give it a name");
+                }
+                let is_preset = yeda_core::fulltext::proxy_preset(&name).is_some();
+                if is_preset && !v[0].eq_ignore_ascii_case(&name) {
+                    bail!("'{name}' is a preset; give yours another name");
+                }
+                yeda_core::fulltext::check_proxy_url(url)?;
                 let mut proxies = self.proxies.clone();
-                if proxies.contains(&entry) && self.old.as_deref() != Some(entry.as_str()) {
-                    bail!("{entry} is in the list already");
+                if proxies.contains(&name) && self.old.as_deref() != Some(name.as_str()) {
+                    bail!("{name} is in the list already");
                 }
                 match self.old.as_ref().and_then(|old| proxies.iter().position(|p| p == old)) {
-                    Some(i) => proxies[i] = entry,
-                    None => proxies.push(entry),
+                    Some(i) => proxies[i] = name.clone(),
+                    None => proxies.push(name.clone()),
+                }
+                let mut own = self.own.clone();
+                if let Some(old) = &self.old {
+                    own.remove(old);
+                }
+                if !is_preset {
+                    own.insert(name, url.to_string());
                 }
                 t.insert("proxies".into(), proxies.into());
+                if !own.is_empty() {
+                    t.insert("proxy".into(), toml::Value::try_from(own)?);
+                }
                 Setup::Untested
             }
             Kind::Table => {
@@ -692,15 +711,16 @@ pub fn entries(kind: Kind, lib: &Library) -> Vec<(String, String)> {
         }
         Kind::Table => lib.tables.iter().map(|(n, t)| (n.clone(), t.columns.join(", "))).collect(),
         // In the order they are tried.
-        Kind::Proxy => lib.fulltext.proxies.iter().map(|p| (p.clone(), proxy_detail(p))).collect(),
+        Kind::Proxy => lib.fulltext.proxies.iter().map(|p| (p.clone(), proxy_detail(p, lib))).collect(),
         _ => Vec::new(),
     }
 }
 
-fn proxy_detail(entry: &str) -> String {
-    match yeda_core::fulltext::proxy_preset(entry) {
-        Some(url) => format!("preset · {url}"),
-        None => "custom".into(),
+fn proxy_detail(entry: &str, lib: &Library) -> String {
+    match (yeda_core::fulltext::proxy_preset(entry), lib.fulltext.proxy.get(entry)) {
+        (Some(url), _) => format!("preset · {url}"),
+        (None, Some(url)) => url.clone(),
+        (None, None) => "not defined".into(),
     }
 }
 
@@ -1099,31 +1119,42 @@ mod tests {
         let list = |f: &SetupForm| f.section().unwrap().0["proxies"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect::<Vec<_>>();
         let mut f = SetupForm::new(Kind::Proxy, "", &lib);
         assert!(f.section().is_err(), "no proxy chosen");
-        f.values = ["ltu", ""].map(String::from).to_vec();
+        f.values = ["ltu", "", ""].map(String::from).to_vec();
         f.proxy_changed();
-        assert!(f.locked(1));
+        assert_eq!(f.values, ["ltu", "ltu", "https://proxy.lib.ltu.se/login?url={url}"]);
+        assert!(f.locked(1) && f.locked(2));
         assert_eq!(list(&f), ["ltu"]);
-        f.values = ["custom", "https://q.example.edu/"].map(String::from).to_vec();
-        assert!(!f.locked(1));
+        f.values = ["custom", "home", "https://q.example.edu/"].map(String::from).to_vec();
+        assert!(!f.locked(1) && !f.locked(2));
         assert!(f.section().unwrap_err().to_string().contains("{url}"));
-        f.values[1] = "http://q.example.edu/?url={url}".into();
+        f.values[2] = "http://q.example.edu/?url={url}".into();
         assert!(f.section().is_err());
-        f.values[1] = "https://q.example.edu/?url={url}".into();
-        assert_eq!(list(&f), ["https://q.example.edu/?url={url}"]);
+        f.values[2] = "https://q.example.edu/?url={url}".into();
+        let (t, _) = f.section().unwrap();
+        assert_eq!(t["proxy"]["home"].as_str(), Some("https://q.example.edu/?url={url}"));
+        f.values[1] = "ltu".into();
+        assert!(f.section().unwrap_err().to_string().contains("preset"));
+        f.values[1] = " ".into();
+        assert!(f.section().is_err());
 
-        let cfg = "[fulltext]\nproxies = [\"ltu\", \"https://p.example.edu/?url={url}\"]\n";
+        let cfg = "[fulltext]\nproxies = [\"ltu\", \"home\"]\n[fulltext.proxy]\nhome = \"https://p.example.edu/?url={url}\"\nspare = \"https://s.example.edu/?url={url}\"\n";
         let lib = Library::parse(Some(cfg), None, [], None).unwrap();
-        assert_eq!(entries(Kind::Proxy, &lib).iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["ltu", "https://p.example.edu/?url={url}"]);
-        let mut f = SetupForm::new(Kind::Proxy, "https://p.example.edu/?url={url}", &lib);
-        assert_eq!(f.values, ["custom", "https://p.example.edu/?url={url}"]);
-        f.values[1] = "https://r.example.edu/?url={url}".into();
-        assert_eq!(list(&f), ["ltu", "https://r.example.edu/?url={url}"]);
+        assert_eq!(entries(Kind::Proxy, &lib), [("ltu".to_string(), "preset · https://proxy.lib.ltu.se/login?url={url}".to_string()), ("home".into(), "https://p.example.edu/?url={url}".into())]);
+        let mut f = SetupForm::new(Kind::Proxy, "home", &lib);
+        assert_eq!(f.values, ["custom", "home", "https://p.example.edu/?url={url}"]);
+        f.values[1] = "campus".into();
+        f.values[2] = "https://r.example.edu/?url={url}".into();
+        let (t, _) = f.section().unwrap();
+        let names: Vec<_> = t["proxy"].as_table().unwrap().keys().collect();
+        assert_eq!(names, ["campus", "spare"], "a rename keeps the other proxies and drops the old name");
+        assert_eq!(list(&f), ["ltu", "campus"]);
         let mut dup = SetupForm::new(Kind::Proxy, "", &lib);
-        dup.values = ["ltu", ""].map(String::from).to_vec();
+        dup.values = ["ltu", "", ""].map(String::from).to_vec();
+        dup.proxy_changed();
         assert!(dup.section().unwrap_err().to_string().contains("already"));
-        let yeda_core::Effect::Write { bytes, .. } = lib.remove_config_entry(yeda_core::library::ConfigEntry::Proxy, "ltu").unwrap() else { panic!() };
+        let yeda_core::Effect::Write { bytes, .. } = lib.remove_config_entry(yeda_core::library::ConfigEntry::Proxy, "home").unwrap() else { panic!() };
         let left = Library::parse(Some(std::str::from_utf8(&bytes).unwrap()), None, [], None).unwrap();
-        assert_eq!(left.fulltext.proxies, ["https://p.example.edu/?url={url}"]);
+        assert_eq!((left.fulltext.proxies, left.fulltext.proxy.keys().cloned().collect::<Vec<_>>()), (vec!["ltu".to_string()], vec!["spare".to_string()]));
         assert!(lib.remove_config_entry(yeda_core::library::ConfigEntry::Proxy, "nowhere").is_err());
     }
 
