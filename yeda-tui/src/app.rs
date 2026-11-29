@@ -4082,6 +4082,9 @@ impl App {
                 }
             }
         }
+        if self.store_tasks.is_empty() && self.secret_lookup.is_none() && self.status == SECRET_WAIT {
+            self.status.clear();
+        }
     }
 
     /// Whether the open `:setup` form waits for the secret store.
@@ -5567,6 +5570,15 @@ mod tests {
         assert!(app.secret_items.iter().any(|i| i.status.starts_with("checking")));
         poll_store_until_idle(&mut app);
         assert!(app.secret_items.iter().all(|i| !i.status.starts_with("checking")));
+    }
+
+    #[test]
+    fn the_waiting_status_ends_with_the_store_work() {
+        let mut app = plain_app();
+        app.status = super::SECRET_WAIT.into();
+        app.with_store(|| (), |_, ()| {});
+        poll_store_until_idle(&mut app);
+        assert_eq!(app.status, "");
     }
 
     #[test]
