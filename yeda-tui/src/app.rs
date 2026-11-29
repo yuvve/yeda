@@ -1909,6 +1909,9 @@ impl App {
             if form.kind == setup::Kind::Provider && field == 1 {
                 form.provider_changed();
             }
+            if form.kind == setup::Kind::Proxy && field == 0 {
+                form.proxy_changed();
+            }
             if form.kind == setup::Kind::Storage && field == 1 {
                 form.storage_kind_changed();
             }
@@ -2076,6 +2079,9 @@ impl App {
         if let Some(form) = &mut self.setup {
             if form.kind == setup::Kind::Provider && form.sel == 1 {
                 form.provider_changed();
+            }
+            if form.kind == setup::Kind::Proxy && form.sel == 0 {
+                form.proxy_changed();
             }
             if form.kind == setup::Kind::Storage && form.sel == 1 {
                 form.storage_kind_changed();
@@ -2252,7 +2258,9 @@ impl App {
         scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         let exists = setup::entries(picker.kind, &self.lib).iter().any(|(name, _)| *name == query);
         picker.options = scored.into_iter().map(|(_, (name, detail))| SetupOption { name, detail, new: false }).collect();
-        if !query.is_empty() && !exists {
+        if picker.kind == setup::Kind::Proxy {
+            picker.options.push(SetupOption { detail: String::new(), name: String::new(), new: true });
+        } else if !query.is_empty() && !exists {
             picker.options.push(SetupOption { detail: String::new(), name: query, new: true });
         }
         picker.sel = picker.sel.min(picker.options.len().saturating_sub(1));
@@ -2290,6 +2298,10 @@ impl App {
             KeyCode::Enter => {
                 let Some(option) = picker.options.get(picker.sel) else { return };
                 let kind = picker.kind;
+                if kind == setup::Kind::Proxy && !option.new && yeda_core::fulltext::proxy_preset(&option.name).is_some() {
+                    self.status = format!("{} is a preset and cannot be edited; Ctrl+D removes it", option.name);
+                    return;
+                }
                 self.setup = Some(SetupForm::new(kind, &option.name.clone(), &self.lib));
                 self.mode = Mode::Setup;
                 self.input.clear();
@@ -2310,6 +2322,7 @@ impl App {
             setup::Kind::Llm => ConfigEntry::Llm,
             setup::Kind::Storage => ConfigEntry::Location,
             setup::Kind::Table => ConfigEntry::Table,
+            setup::Kind::Proxy => ConfigEntry::Proxy,
             _ => return,
         };
         self.step = undo::Step { id: self.step.id + 1, label: "setup delete".into() };
