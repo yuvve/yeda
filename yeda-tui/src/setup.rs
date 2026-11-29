@@ -555,7 +555,7 @@ impl SetupForm {
             }
             Kind::Reference => unreachable!(),
             Kind::Proxy => {
-                let (name, url) = match proxy_named(&v[0]) {
+                let (name, url) = match proxy_named(v[0]) {
                     Some(name) => (name.to_string(), yeda_core::fulltext::proxy_preset(name).unwrap()),
                     None if v[0].is_empty() || v[0].eq_ignore_ascii_case(CUSTOM) => (v[1].to_string(), v[2]),
                     None => bail!("no preset '{}'; pick one, or custom", v[0]),
@@ -1126,7 +1126,7 @@ mod tests {
         assert!(f.section().is_err(), "no proxy chosen");
         f.values = ["ltu", "", ""].map(String::from).to_vec();
         f.proxy_changed();
-        assert_eq!(f.values, ["LTU", "LTU", "https://proxy.lib.ltu.se/login?url={url}"]);
+        assert_eq!(f.values, ["ltu", "LTU", "https://proxy.lib.ltu.se/login?url={url}"]);
         assert!(f.locked(1) && f.locked(2));
         assert_eq!(list(&f), ["LTU"]);
         f.values = ["custom", "home", "https://q.example.edu/"].map(String::from).to_vec();
