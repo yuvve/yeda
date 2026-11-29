@@ -22,21 +22,20 @@ pub struct WebSearchForm {
 impl WebSearchForm {
     pub fn new(lib: &Library) -> Self {
         let mut form = WebSearchForm { settings: lib.web_search.clone(), sel: 0, key_set: HashMap::new(), store_unavailable: false };
-        form.refresh();
         form.sel = form.first_selectable();
         form
     }
 
-    /// Re-reads the key state after a key or URL form closes.
-    pub fn refresh(&mut self) {
+    /// Takes the key state `stored_keys` read.
+    pub fn apply_keys(&mut self, keys: Vec<(Provider, Option<bool>)>) {
         self.key_set.clear();
         self.store_unavailable = false;
-        for p in [Provider::Keenable, Provider::Exa, Provider::Parallel, Provider::Firecrawl] {
-            match yeda_secrets::get(account(p)) {
-                Ok(secret) => {
-                    self.key_set.insert(p, secret.is_some_and(|s| !s.is_empty()));
+        for (provider, set) in keys {
+            match set {
+                Some(set) => {
+                    self.key_set.insert(provider, set);
                 }
-                Err(_) => self.store_unavailable = true,
+                None => self.store_unavailable = true,
             }
         }
     }
@@ -214,6 +213,15 @@ pub fn searxng_login(settings: &yeda_core::web_search::Settings) -> Option<(Prov
     let url = settings.searxng_url.as_deref()?;
     let login = yeda_secrets::get(&yeda_secrets::searxng_account(url)).ok().flatten()?;
     Some((Provider::Searxng, login))
+}
+
+/// Whether each provider has a key stored, `None` when the secret store cannot be read. Each read
+/// can wait on the secret store's unlock prompt, so call this from a worker thread.
+pub fn stored_keys() -> Vec<(Provider, Option<bool>)> {
+    [Provider::Keenable, Provider::Exa, Provider::Parallel, Provider::Firecrawl]
+        .into_iter()
+        .map(|p| (p, yeda_secrets::get(account(p)).ok().map(|secret| secret.is_some_and(|s| !s.is_empty()))))
+        .collect()
 }
 
 /// Every stored provider key and the SearXNG login. Each read can wait on the secret store's
