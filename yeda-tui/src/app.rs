@@ -476,9 +476,16 @@ pub struct Chooser {
     /// The tags shared by all targets, with staged additions and removals.
     pub tags: Vec<String>,
     initial: Vec<String>,
-    pub options: Vec<(String, Pick)>,
+    pub options: Vec<ChooserOption>,
     pub sel: usize,
     pub typing: Option<Typing>,
+}
+
+/// One row of the chooser, with the characters the filter matched in its label.
+pub struct ChooserOption {
+    pub label: String,
+    pub pick: Pick,
+    pub hits: Vec<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -487,6 +494,7 @@ pub enum Typing { Filter, Name }
 pub struct SetupOption {
     pub name: String,
     pub detail: String,
+    pub hits: Vec<u32>,
 }
 
 pub struct SetupPicker {
@@ -532,7 +540,7 @@ pub struct App {
     pub report_copied: bool,
     clipboard: Option<arboard::Clipboard>,
     pub lib: Library,
-    searcher: Searcher,
+    pub(crate) searcher: Searcher,
     /// PDFs whose text `searcher` has, or is being extracted.
     text_indexed: HashSet<PathBuf>,
     text_job: Option<TextJob>,
@@ -2133,12 +2141,19 @@ impl App {
     fn refresh_setup_picker(&mut self) {
         let Some(picker) = &mut self.setup_picker else { return };
         let query = self.input.trim();
-        let mut scored: Vec<(u32, (String, String))> = setup::entries(picker.kind, &self.lib)
+        let mut scored: Vec<(u32, (String, String), Vec<u32>)> = setup::entries(picker.kind, &self.lib)
             .into_iter()
-            .filter_map(|e| if query.is_empty() { Some((0, e)) } else { self.searcher.score(query, &e.0).map(|s| (s, e)) })
+            .filter_map(|e| {
+                if query.is_empty() {
+                    return Some((0, e, Vec::new()));
+                }
+                let score = self.searcher.score(query, &e.0)?;
+                let hits = self.searcher.indices(query, &e.0).unwrap_or_default();
+                Some((score, e, hits))
+            })
             .collect();
-        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-        picker.options = scored.into_iter().map(|(_, (name, detail))| SetupOption { name, detail }).collect();
+        scored.sort_by_key(|(score, ..)| std::cmp::Reverse(*score));
+        picker.options = scored.into_iter().map(|(_, (name, detail), hits)| SetupOption { name, detail, hits }).collect();
         picker.sel = picker.sel.min(picker.options.len().saturating_sub(1));
     }
 
@@ -2875,30 +2890,36 @@ impl App {
                 _ => {}
             }
         }
-        let mut scored: Vec<(u32, &String)> = candidates
+        let mut scored: Vec<(u32, &String, Vec<u32>)> = candidates
             .iter()
-            .filter_map(|t| if query.is_empty() { Some((0, t)) } else { self.searcher.score(query, t).map(|s| (s, t)) })
+            .filter_map(|t| {
+                if query.is_empty() {
+                    return Some((0, t, Vec::new()));
+                }
+                let score = self.searcher.score(query, t)?;
+                Some((score, t, self.searcher.indices(query, t).unwrap_or_default()))
+            })
             .collect();
         scored.sort_by_key(|s| std::cmp::Reverse(s.0));
         c.options = scored
             .into_iter()
-            .map(|(_, t)| {
+            .map(|(_, t, hits)| {
                 let mark = match c.kind {
                     PickKind::Tags if c.tags.contains(t) => "✓ ",
                     PickKind::Move | PickKind::AddTo if current_coll.as_ref() == Some(t) => "• ",
                     _ => "  ",
                 };
-                (format!("{mark}{t}"), Pick::Existing(t.clone()))
+                ChooserOption { label: format!("{mark}{t}"), pick: Pick::Existing(t.clone()), hits: hits.into_iter().map(|h| h + 2).collect() }
             })
             .collect();
         if c.kind == PickKind::Move && current_coll.is_some() {
-            c.options.push(("— remove from its collection".into(), Pick::Unfile));
+            c.options.push(ChooserOption { label: "— remove from its collection".into(), pick: Pick::Unfile, hits: Vec::new() });
         }
         if c.kind == PickKind::AddTo {
-            c.options.push(("— no collection".into(), Pick::Unfile));
+            c.options.push(ChooserOption { label: "— no collection".into(), pick: Pick::Unfile, hits: Vec::new() });
         }
         c.sel = match (c.kind, &current_coll) {
-            (PickKind::Move | PickKind::AddTo, Some(p)) if query.is_empty() => c.options.iter().position(|(_, o)| matches!(o, Pick::Existing(name) if name == p)).unwrap_or(0),
+            (PickKind::Move | PickKind::AddTo, Some(p)) if query.is_empty() => c.options.iter().position(|o| matches!(&o.pick, Pick::Existing(name) if name == p)).unwrap_or(0),
             _ => 0,
         };
     }
@@ -2929,7 +2950,7 @@ impl App {
                 }
                 KeyCode::Enter => c.typing = None,
                 KeyCode::Tab if typing == Typing::Filter && !ctrl && !k.modifiers.contains(KeyModifiers::SHIFT) => {
-                    if let Some((_, Pick::Existing(name))) = c.options.get(c.sel) {
+                    if let Some(ChooserOption { pick: Pick::Existing(name), .. }) = c.options.get(c.sel) {
                         self.input.clone_from(name);
                         self.cursor_back = 0;
                         self.refresh_options();
@@ -2964,7 +2985,7 @@ impl App {
             }
             Nav::Save if c.kind == PickKind::Tags => self.close_chooser(),
             Nav::Open { .. } => {
-                if let Some(pick) = c.options.get(c.sel).map(|(_, pick)| pick.clone()) {
+                if let Some(pick) = c.options.get(c.sel).map(|o| o.pick.clone()) {
                     self.choose(pick);
                 }
             }

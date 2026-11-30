@@ -132,6 +132,14 @@ impl Default for Searcher {
     }
 }
 
+/// Where a query matched what a list row shows, as char indices into the title, the first author's family name and the year.
+#[derive(Default, Debug, PartialEq)]
+pub struct Hits {
+    pub title: Vec<u32>,
+    pub author: Vec<u32>,
+    pub year: Vec<u32>,
+}
+
 pub struct Searcher {
     matcher: Matcher,
     buf: Vec<char>,
@@ -147,6 +155,57 @@ impl Searcher {
     pub fn score(&mut self, needle: &str, hay: &str) -> Option<u32> {
         Pattern::parse(needle, CaseMatching::Ignore, Normalization::Smart)
             .score(Utf32Str::new(hay, &mut self.buf), &mut self.matcher)
+    }
+
+    /// The char indices of `hay` that `needle` matched, sorted and deduplicated; None when it doesn't match.
+    pub fn indices(&mut self, needle: &str, hay: &str) -> Option<Vec<u32>> {
+        let mut found = Vec::new();
+        Pattern::parse(needle, CaseMatching::Ignore, Normalization::Smart).indices(Utf32Str::new(hay, &mut self.buf), &mut self.matcher, &mut found)?;
+        found.sort_unstable();
+        found.dedup();
+        Some(found)
+    }
+
+    /// Where `q` matched in what a list row shows. `text:` terms and other fields have nothing to show.
+    pub fn hits(&mut self, q: &Query, r: &Ref) -> Hits {
+        let mut hits = Hits::default();
+        let family = r.authors.first().and_then(|a| a.split(',').next()).unwrap_or_default();
+        let year = r.year.map(|y| y.to_string()).unwrap_or_default();
+        for (name, value) in &q.fields {
+            let (into, text) = match name.as_str() {
+                "title" => (&mut hits.title, r.title.as_str()),
+                "author" | "authors" => (&mut hits.author, family),
+                "year" => (&mut hits.year, year.as_str()),
+                _ => continue,
+            };
+            if value.is_empty() || value.starts_with('!') {
+                continue;
+            }
+            if let Some(found) = value.split('|').find_map(|alt| self.indices(&escape_spaces(alt), text)) {
+                into.extend(found);
+            }
+        }
+        let (title_at, author_at) = (r.key.chars().count() + 1, r.key.chars().count() + 1 + r.title.chars().count() + 1);
+        let year_at = author_at + r.authors.join(" ").chars().count() + 1;
+        let hay = format!("{} {} {} {} {}", r.key, r.title, r.authors.join(" "), year, r.tags.join(" "));
+        let (title_len, family_len, year_len) = (r.title.chars().count(), family.chars().count(), year.chars().count());
+        for word in words(&q.free) {
+            let Some(found) = word.split('|').find_map(|alt| self.indices(alt, &hay)) else { continue };
+            for at in found.into_iter().map(|i| i as usize) {
+                if (title_at..title_at + title_len).contains(&at) {
+                    hits.title.push((at - title_at) as u32);
+                } else if (author_at..author_at + family_len).contains(&at) {
+                    hits.author.push((at - author_at) as u32);
+                } else if (year_at..year_at + year_len).contains(&at) {
+                    hits.year.push((at - year_at) as u32);
+                }
+            }
+        }
+        for hit in [&mut hits.title, &mut hits.author, &mut hits.year] {
+            hit.sort_unstable();
+            hit.dedup();
+        }
+        hits
     }
 
     pub fn fuzzy(&mut self, needle: &str, hay: &str) -> bool {
@@ -280,5 +339,25 @@ mod tests {
         assert!(s.matches(&parse("text:multi-robot"), &r));
         assert!(s.matches(&parse("text:dogs|robot"), &r));
         assert!(!s.matches(&parse("text:!robot"), &r));
+    }
+
+    #[test]
+    fn indices_are_char_positions_of_the_match() {
+        let mut s = Searcher::new();
+        assert_eq!(s.indices("dplearn", "Deep Learning"), Some(vec![0, 3, 5, 6, 7, 8, 9]));
+        assert_eq!(s.indices("'learn", "Deep Learning"), Some(vec![5, 6, 7, 8, 9]));
+        assert_eq!(s.indices("^deep", "Deep Learning"), Some(vec![0, 1, 2, 3]));
+        assert_eq!(s.indices("xyz", "Deep Learning"), None);
+        assert_eq!(s.indices("mod", "Güçlü modeller"), Some(vec![6, 7, 8]));
+    }
+
+    #[test]
+    fn hits_cover_title_first_author_and_year_only() {
+        let r = Ref { key: "k1".into(), title: "Deep Learning".into(), authors: vec!["Smith, John".into()], year: Some(2016), tags: vec!["ml".into()], ..Default::default() };
+        let mut s = Searcher::new();
+        let hits = s.hits(&parse("smth title:deep 2016"), &r);
+        assert_eq!((hits.title, hits.author, hits.year), (vec![0, 1, 2, 3], vec![0, 1, 3, 4], vec![0, 1, 2, 3]));
+        assert_eq!(s.hits(&parse("!deep"), &r), Hits::default());
+        assert_eq!(s.hits(&parse("tag:ml text:deep doi:x"), &r), Hits::default());
     }
 }

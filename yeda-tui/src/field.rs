@@ -19,7 +19,8 @@ pub struct Edit {
     pub back: usize,
     pub kind: Kind,
     base: Vec<Opt>,
-    pub shown: Vec<usize>,
+    /// The options that match, as indices into `base`, with the label characters the query matched.
+    pub shown: Vec<(usize, Vec<u32>)>,
     pub sel: Option<usize>,
     typed: bool,
     pub note: Option<String>,
@@ -27,7 +28,7 @@ pub struct Edit {
 
 impl Edit {
     pub fn new(value: &str, kind: Kind, base: Vec<Opt>, at_start: bool) -> Self {
-        let shown = (0..base.len()).collect();
+        let shown = (0..base.len()).map(|i| (i, Vec::new())).collect();
         let sel = base.iter().position(|o| o.value == value);
         Self {
             buf: value.to_owned(), back: if at_start { value.chars().count() } else { 0 },
@@ -42,7 +43,11 @@ impl Edit {
     }
 
     pub fn label(&self, shown: usize) -> &str {
-        &self.base[self.shown[shown]].label
+        &self.base[self.shown[shown].0].label
+    }
+
+    pub fn hits(&self, shown: usize) -> &[u32] {
+        &self.shown[shown].1
     }
 
     fn refresh(&mut self, s: &mut Searcher) {
@@ -53,19 +58,21 @@ impl Edit {
             self.buf.trim()
         };
         if query.is_empty() {
-            self.shown.extend(0..self.base.len());
+            self.shown.extend((0..self.base.len()).map(|i| (i, Vec::new())));
             return;
         }
         let mut ranked: Vec<_> = self.base.iter().enumerate().filter_map(|(i, o)| {
-            s.score(query, &o.label).or_else(|| s.score(query, &o.value)).map(|score| (i, score))
+            let score = s.score(query, &o.label).or_else(|| s.score(query, &o.value))?;
+            let hits = s.indices(query, &o.label).unwrap_or_default();
+            Some((i, hits, score))
         }).collect();
-        ranked.sort_by_key(|&(_, score)| std::cmp::Reverse(score));
-        self.shown.extend(ranked.into_iter().map(|(i, _)| i));
+        ranked.sort_by_key(|&(_, _, score)| std::cmp::Reverse(score));
+        self.shown.extend(ranked.into_iter().map(|(i, hits, _)| (i, hits)));
     }
 
     fn option(&self, first: bool) -> Option<String> {
         let shown = self.sel.or(if first { Some(0) } else { None })?;
-        let value = &self.base[*self.shown.get(shown)?].value;
+        let value = &self.base[self.shown.get(shown)?.0].value;
         if self.kind == Kind::Segments && let Some((head, _)) = self.buf.rsplit_once('|') {
             Some(format!("{head}|{value}"))
         } else {

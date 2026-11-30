@@ -6,7 +6,7 @@ use crate::app::{App, Chooser, GraphTab, GUIDE, HelpPage, Mode, Pane, PickKind, 
 use crate::keydoc;
 use crate::keys::{self, Keymap};
 use yeda_core::browse::SortField;
-use yeda_core::search::FILTER_FIELDS;
+use yeda_core::search::{self, FILTER_FIELDS, Hits};
 use yeda_core::assist::{Action, Step};
 use yeda_core::annotations::Annotation;
 use yeda_core::browse::Filter;
@@ -37,15 +37,46 @@ fn tag_style(lib: &Library, tag: &str) -> Style {
     lib.tag_colors.get(tag).and_then(|c| color(c)).map_or(Style::new(), |c| Style::new().fg(c))
 }
 
-fn label(f: &Filter, lib: &Library) -> Line<'static> {
+/// How the characters a fuzzy search matched are drawn.
+pub(crate) const HIT: Style = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD.union(Modifier::UNDERLINED));
+
+/// `text` with the chars at `hits` (sorted) styled as a match.
+pub(crate) fn hit_spans(text: &str, hits: &[u32], base: Style) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut run = String::new();
+    let mut run_hit = false;
+    let mut flush = |run: &mut String, hit: bool| {
+        if !run.is_empty() {
+            spans.push(Span::styled(std::mem::take(run), if hit { base.patch(HIT) } else { base }));
+        }
+    };
+    for (i, c) in text.chars().enumerate() {
+        let hit = hits.binary_search(&(i as u32)).is_ok();
+        if hit != run_hit {
+            flush(&mut run, run_hit);
+            run_hit = hit;
+        }
+        run.push(c);
+    }
+    flush(&mut run, run_hit);
+    spans
+}
+
+fn label(f: &Filter, lib: &Library, hits: &[u32]) -> Line<'static> {
     match f {
         Filter::All => Line::from("All"),
-        Filter::Search(name, _) => Line::from(format!("⌕ {name}")),
+        Filter::Search(name, _) => Line::from([vec![Span::raw("⌕ ")], hit_spans(name, hits, Style::new())].concat()),
         Filter::Collection(c) => {
             let depth = c.matches('/').count();
-            Line::from(format!("{}{}", "  ".repeat(depth), c.rsplit('/').next().unwrap()))
+            let leaf = c.rsplit('/').next().unwrap();
+            let offset = (c.chars().count() - leaf.chars().count()) as u32;
+            let hits: Vec<u32> = hits.iter().filter_map(|h| h.checked_sub(offset)).collect();
+            Line::from([vec![Span::raw("  ".repeat(depth))], hit_spans(leaf, &hits, Style::new())].concat())
         }
-        Filter::Tag(t) => Line::styled(format!("#{t}"), tag_style(lib, t)),
+        Filter::Tag(t) => {
+            let style = tag_style(lib, t);
+            Line::from([vec![Span::styled("#", style)], hit_spans(t, hits, style)].concat())
+        }
     }
 }
 
@@ -75,15 +106,20 @@ fn stripe(bg: Option<Color>, i: usize) -> Style {
     }
 }
 
-fn row(r: &Ref, lib: &Library, marked: bool) -> Line<'static> {
+fn row(r: &Ref, lib: &Library, marked: bool, hits: &Hits) -> Line<'static> {
     let year = r.year.map(|y| y.to_string()).unwrap_or_default();
-    let author = r.authors.first().and_then(|a| a.split(',').next()).unwrap_or("");
+    let author: String = r.authors.first().and_then(|a| a.split(',').next()).unwrap_or("").chars().take(16).collect();
     let mark = if marked { Span::styled("▌", Style::new().fg(Color::Yellow)) } else { Span::raw(" ") };
-    let mut spans = vec![mark, Span::raw(format!("{} {year:4}  {author:<16.16} ", status_glyph(&r.status)))];
+    let mut spans = vec![mark, Span::raw(format!("{} ", status_glyph(&r.status)))];
+    spans.extend(hit_spans(&year, &hits.year, Style::new()));
+    spans.push(Span::raw(format!("{}  ", " ".repeat(4usize.saturating_sub(year.chars().count())))));
+    spans.extend(hit_spans(&author, &hits.author, Style::new()));
+    spans.push(Span::raw(format!("{} ", " ".repeat(16 - author.chars().count()))));
     for t in r.tags.iter().filter(|t| lib.tag_colors.contains_key(*t)) {
         spans.push(Span::styled("●", tag_style(lib, t)));
     }
-    spans.push(Span::raw(format!(" {}", r.title)));
+    spans.push(Span::raw(" "));
+    spans.extend(hit_spans(&r.title, &hits.title, Style::new()));
     Line::from(spans)
 }
 
@@ -252,9 +288,29 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
     }
     let shown = &vis[t.left..right];
     let header = Row::new(shown.iter().map(|&c| Cell::from(columns[c].clone()))).style(Style::new().fg(Color::Cyan).bold());
-    let body = rows.iter().enumerate().map(|(i, r)| {
-        Row::new(shown.iter().map(|&c| Cell::from(r[c].lines().next().unwrap_or_default().to_string()))).style(stripe(app.stripe, i))
-    });
+    let near = t.row.saturating_sub(app.page)..=t.row + app.page;
+    let words: Vec<String> = t.query.split_whitespace().map(String::from).collect();
+    let filters = t.filters.clone();
+    let body: Vec<Row> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let cells = shown.iter().map(|&c| {
+                let text = r[c].lines().next().unwrap_or_default();
+                if (words.is_empty() && filters.is_empty()) || !near.contains(&i) {
+                    return Cell::from(text.to_string());
+                }
+                let mut hits: Vec<u32> = words.iter().flat_map(|w| app.searcher.indices(w, text).unwrap_or_default()).collect();
+                for (_, value) in filters.iter().filter(|(col, value)| *col == c && !value.is_empty() && !value.starts_with('!')) {
+                    hits.extend(app.searcher.indices(value, text).unwrap_or_default());
+                }
+                hits.sort_unstable();
+                hits.dedup();
+                Cell::from(Line::from(hit_spans(text, &hits, Style::new())))
+            });
+            Row::new(cells).style(stripe(app.stripe, i))
+        })
+        .collect();
     let widget = Table::new(body, shown.iter().map(|&c| Constraint::Length(widths[c])))
         .header(header)
         .block(block(title, focused))
@@ -322,17 +378,34 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     clickable(app, Pane::Right, detail, None);
     let hl = Style::new().add_modifier(Modifier::REVERSED);
 
-    let items: Vec<ListItem> = app.side_visible.iter().map(|&i| ListItem::new(label(&app.sidebar[i], &app.lib))).collect();
+    let items: Vec<ListItem> = app
+        .side_visible
+        .iter()
+        .map(|&i| {
+            let filter = &app.sidebar[i];
+            let hits = if i == 0 || app.side_query.is_empty() { Vec::new() } else { app.searcher.indices(&app.side_query, filter.name()).unwrap_or_default() };
+            ListItem::new(label(filter, &app.lib, &hits))
+        })
+        .collect();
     let title = if app.side_query.is_empty() { "Library".into() } else { format!("Library /{}", app.side_query) };
     let mut state = ListState::default().with_selected(Some(app.side_sel));
     f.render_stateful_widget(List::new(items).block(block(title, app.pane == Pane::Sidebar)).highlight_style(hl), side, &mut state);
     clickable(app, Pane::Sidebar, side, Some(state.offset()));
 
+    let query = (!app.query.is_empty()).then(|| search::parse(&app.query));
+    let near = app.sel.saturating_sub(app.page)..=app.sel + app.page;
     let items: Vec<ListItem> = app
         .visible
         .iter()
         .enumerate()
-        .map(|(n, &i)| ListItem::new(row(&app.lib.refs[i], &app.lib, app.marked.contains(&app.lib.refs[i].key))).style(stripe(app.stripe, n)))
+        .map(|(n, &i)| {
+            let r = &app.lib.refs[i];
+            let hits = match &query {
+                Some(q) if near.contains(&n) => app.searcher.hits(q, r),
+                _ => Hits::default(),
+            };
+            ListItem::new(row(r, &app.lib, app.marked.contains(&r.key), &hits)).style(stripe(app.stripe, n))
+        })
         .collect();
     let order = if app.sort.descending { "▼" } else { "▲" };
     let mut title = format!("References ({}) {order} {}", app.visible.len(), app.sort.field.name());
@@ -439,7 +512,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         };
         let width = anchor.width.max(hint.chars().count() as u16 + 2).min(main.width);
         let area = Rect::new(anchor.x.min(main.right() - width), bar.y - height, width, height);
-        let items: Vec<ListItem> = c.options.iter().map(|(label, _)| ListItem::new(label.clone())).collect();
+        let items: Vec<ListItem> = c.options.iter().map(|o| ListItem::new(Line::from(hit_spans(&o.label, &o.hits, Style::new())))).collect();
         let sel = (c.typing != Some(Typing::Name)).then_some(c.sel);
         f.render_widget(Clear, area);
         f.render_stateful_widget(
@@ -726,13 +799,13 @@ fn draw_setup_pick(f: &mut Frame, app: &App, main: Rect) {
         .iter()
         .map(|o| {
             let style = Style::new().fg(Color::Yellow).bold();
-            let name = Span::raw(format!("{:<width$}  ", o.name));
-            let (mark, name) = if default == Some(o.name.as_str()) {
-                (Span::styled("★ ", style), name.style(style))
-            } else {
-                (Span::raw(gutter), name)
-            };
-            ListItem::new(Line::from(vec![mark, name, Span::raw(o.detail.clone()).dim()]))
+            let is_default = default == Some(o.name.as_str());
+            let base = if is_default { style } else { Style::new() };
+            let mut spans = vec![if is_default { Span::styled("★ ", style) } else { Span::raw(gutter) }];
+            spans.extend(hit_spans(&o.name, &o.hits, base));
+            spans.push(Span::styled(" ".repeat(width - o.name.chars().count() + 2), base));
+            spans.push(Span::raw(o.detail.clone()).dim());
+            ListItem::new(Line::from(spans))
         })
         .collect();
     let lines = items.iter().map(ListItem::width).max().unwrap_or(0) as u16;
@@ -1076,7 +1149,8 @@ pub(crate) fn draw_options(f: &mut Frame, edit: &field::Edit, row: Rect, limit: 
     let area = Rect::new(row.x, y, row.width, height).intersection(limit);
     if area.height < 3 || area.width < 3 { return; }
     let title = edit.note.as_deref().unwrap_or(" Tab completes · Enter use · Esc cancel ");
-    let items = (0..edit.shown.len()).map(|i| ListItem::new(edit.label(i)));
+    let inner = area.width.saturating_sub(2) as usize;
+    let items = (0..edit.shown.len()).map(|i| ListItem::new(Line::from(hit_spans(&cut(edit.label(i), inner), edit.hits(i), Style::new()))));
     let mut state = ListState::default().with_selected(edit.sel);
     f.render_widget(Clear, area);
     f.render_stateful_widget(List::new(items).block(block(title.to_owned(), true))
@@ -1788,5 +1862,34 @@ mod tests {
         for word in why.iter().chain(&title) {
             assert!(shown.contains(word.as_str()), "missing {word}");
         }
+    }
+
+    #[test]
+    fn hit_spans_style_exactly_the_matched_chars() {
+        let spans = super::hit_spans("Deep Learning", &[0, 3, 5], ratatui::style::Style::new());
+        let hit: String = spans.iter().filter(|s| s.style == super::HIT).map(|s| s.content.as_ref()).collect();
+        let rest: String = spans.iter().filter(|s| s.style != super::HIT).map(|s| s.content.as_ref()).collect();
+        assert_eq!((hit.as_str(), rest.as_str()), ("DpL", "ee earning"));
+    }
+
+    #[test]
+    fn a_fuzzy_search_underlines_what_matched_in_the_list() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent};
+        let lib = yeda_core::library::Library::parse(None, None, [("a".to_string(), "title = \"Deep Learning\"\n".to_string())], None).unwrap();
+        let mut app = crate::app::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
+        for key in "/dplearn".chars().map(KeyCode::Char).chain([KeyCode::Enter]) {
+            app.on_key(KeyEvent::from(key));
+        }
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        let hit: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .filter(|c| c.fg == ratatui::style::Color::Yellow && c.modifier.contains(ratatui::style::Modifier::UNDERLINED))
+            .map(|c| c.symbol())
+            .collect();
+        assert_eq!(hit, "DpLearn");
     }
 }
