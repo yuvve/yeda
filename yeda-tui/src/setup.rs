@@ -328,7 +328,7 @@ impl SetupForm {
                 ("Name", if self.locked(1) { "the preset's" } else { "names it in the list" }),
                 ("URL", if self.locked(2) { "the preset's" } else { "https, with {url} where the paper's address goes" }),
             ],
-            Kind::Sync => &[("LLM profile", "writes :sync's commit subject; none keeps yeda sync; :setup llm adds profiles")],
+            Kind::Sync => &[("LLM profile", "summarizes :sync's changes; none keeps yeda sync; :setup llm adds profiles")],
             Kind::Provider => {
                 let token = match auth_of(&self.values[4]) {
                     Auth::None => "none: this server takes no key",

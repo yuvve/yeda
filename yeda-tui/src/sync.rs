@@ -161,12 +161,12 @@ pub fn run(dir: &Path, summarizer: Option<&Summarizer>, log: Log) -> Result<Stri
 fn commit_message(dir: &Path, summarizer: Option<&Summarizer>, log: Log) -> Result<String> {
     let staged = stdout(dir, &[&["diff", "--cached", "--name-status", "--no-renames", "-z", "--"][..], &DATA].concat())?;
     let counts = summary::counts(status_paths(&staged));
-    let subject = summarizer.and_then(|s| {
+    let message = summarizer.and_then(|s| {
         log(format!("summarizing the changes with {} at {}…", s.profile.profile, s.profile.url()));
         match summarize(dir, s, &counts, log) {
-            Ok(Some(subject)) => Some(subject),
+            Ok(Some(message)) => Some(message),
             Ok(None) => {
-                log("summary: the reply contained no usable subject; committing without one".into());
+                log("summary: expected a subject and a list of changes; committing without a summary".into());
                 None
             }
             Err(e) => {
@@ -175,7 +175,7 @@ fn commit_message(dir: &Path, summarizer: Option<&Summarizer>, log: Log) -> Resu
             }
         }
     });
-    let message = summary::message(subject.as_deref(), &counts);
+    let message = message.unwrap_or_else(|| summary::fallback_message(&counts));
     for line in message.lines() {
         log(line.into());
     }
@@ -195,7 +195,7 @@ fn summarize(dir: &Path, s: &Summarizer, counts: &str, log: Log) -> Result<Optio
     if let Some(usage) = reply.usage.summary() {
         log(format!("summary: {usage}"));
     }
-    Ok(summary::subject(&reply.text))
+    Ok(summary::summary_message(&reply.text))
 }
 
 fn status_paths(diff: &str) -> impl Iterator<Item = (char, &str)> {
