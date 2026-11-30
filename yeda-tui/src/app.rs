@@ -1742,7 +1742,7 @@ impl App {
             .collect();
         scored.sort_by_key(|s| std::cmp::Reverse(s.0));
         let mut options: Vec<(String, String)> = scored.into_iter().map(|(_, label, value)| (label, value)).collect();
-        if !query.is_empty() && !options.iter().any(|(_, value)| value == &query) {
+        if c.choice != setup::Choice::SyncProfiles && !query.is_empty() && !options.iter().any(|(_, value)| value == &query) {
             options.push((format!("+ use \"{query}\""), query));
         }
         let Some(c) = &mut self.combo else { return };
@@ -2653,6 +2653,7 @@ impl App {
             setup::Kind::Llm => vec!["llm", &name],
             setup::Kind::Table => vec!["tables", &name],
             setup::Kind::Proxy => vec!["fulltext"],
+            setup::Kind::Sync => vec!["sync"],
             _ => vec!["locations", &name],
         };
         let omitted_when_empty = form.rewritten();
@@ -3174,8 +3175,9 @@ impl App {
                         "table" => setup::Kind::Table,
                         "openalex" => setup::Kind::Openalex,
                         "proxy" => setup::Kind::Proxy,
+                        "sync" => setup::Kind::Sync,
                         _ => {
-                            self.status = "usage: :setup [provider|llm|storage|table|openalex|web-search|proxy]".into();
+                            self.status = "usage: :setup [provider|llm|storage|table|openalex|web-search|proxy|sync]".into();
                             return;
                         }
                     };
@@ -3192,6 +3194,7 @@ impl App {
                             });
                         }
                         self.mode = Mode::Setup;
+                        self.sync_combo();
                     }
                 }
                 ("config", which) => match which.trim() {
@@ -3227,7 +3230,7 @@ impl App {
                     self.setup = Some(SetupForm::new(setup::Kind::Reference, "", &self.lib));
                     self.mode = Mode::Setup;
                 }
-                ("sync", _) => self.start_git("sync", crate::sync::run),
+                ("sync", _) => self.start_sync(text),
                 ("diff", _) => self.open_diff(),
                 ("git-init", url) => {
                     let url = Some(url.trim().to_string()).filter(|u| !u.is_empty());
@@ -3535,6 +3538,28 @@ impl App {
             }
             self.log.write(&self.status);
         }
+    }
+
+    fn start_sync(&mut self, command: &str) {
+        if self.git.as_ref().is_some_and(|g| g.done.is_none()) {
+            self.mode = Mode::Git;
+            return;
+        }
+        let profile = self.lib.sync.llm.as_deref().map(|name| self.lib.llm_profile(Some(name)));
+        let (summarizer, problem) = match profile {
+            None => (None, None),
+            Some(Err(e)) => (None, Some(format!("summary: {e:#}; committing without one"))),
+            Some(Ok((_, profile))) => match self.llm_key(&profile, Retry::Command(command.into())) {
+                Some(key) => (Some(crate::sync::Summarizer { profile, key }), None),
+                None => return,
+            },
+        };
+        self.start_git("sync", move |dir, log| {
+            if let Some(problem) = problem {
+                log(problem);
+            }
+            crate::sync::run(dir, summarizer.as_ref(), log)
+        });
     }
 
     /// Runs `task` in the background, showing git's output in a modal as it comes.

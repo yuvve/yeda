@@ -31,6 +31,7 @@ pub enum Kind {
     Firecrawl,
     /// The URL of a SearXNG instance.
     Searxng,
+    Sync,
 }
 
 impl Kind {
@@ -72,6 +73,7 @@ pub struct SetupForm {
     proxies: Vec<String>,
     /// `[fulltext.proxy]`, likewise.
     own: BTreeMap<String, String>,
+    profiles: Vec<String>,
     /// A table's columns that have description fields now, and every description typed, by column.
     shown: Vec<String>,
     described: BTreeMap<String, String>,
@@ -92,6 +94,7 @@ pub enum Choice {
     Models,
     Sort,
     RefKind,
+    SyncProfiles,
 }
 
 /// The Preset field's value for a provider whose every field is set by hand.
@@ -182,6 +185,7 @@ impl SetupForm {
             Kind::Openalex => vec![String::new()],
             Kind::Keenable | Kind::Exa | Kind::Parallel | Kind::Firecrawl => vec![String::new()],
             Kind::Searxng => vec![lib.web_search.searxng_url.clone().unwrap_or_default(), String::new(), String::new()],
+            Kind::Sync => vec![lib.sync.llm.clone().unwrap_or_else(|| "none".into())],
             Kind::Proxy => match (yeda_core::fulltext::proxy_preset(name), lib.fulltext.proxy.get(name)) {
                 (Some(url), _) => vec![name.into(), name.into(), url.into()],
                 (None, Some(url)) => vec![CUSTOM.into(), name.into(), url.clone()],
@@ -209,7 +213,7 @@ impl SetupForm {
             Kind::Provider | Kind::Llm if !name.is_empty() => 1,
             Kind::Proxy if !name.is_empty() => 1,
             Kind::Provider | Kind::Llm | Kind::Openalex | Kind::Proxy | Kind::Searxng => 0,
-            Kind::Keenable | Kind::Exa | Kind::Parallel | Kind::Firecrawl => 0,
+            Kind::Keenable | Kind::Exa | Kind::Parallel | Kind::Firecrawl | Kind::Sync => 0,
             _ if name.is_empty() => 0,
             _ => 1,
         };
@@ -221,7 +225,8 @@ impl SetupForm {
         let described = if kind == Kind::Table { lib.tables.get(name).map(|t| t.describe.clone()).unwrap_or_default() } else { BTreeMap::new() };
         let origin = lib.providers.get(name).filter(|_| kind == Kind::Provider).map(|p| (name.to_string(), p.url().to_string()));
         let (proxies, own) = (lib.fulltext.proxies.clone(), lib.fulltext.proxy.clone());
-        let mut form = SetupForm { kind, values, sel, testing: false, old, sign_in_url: None, code_link: None, origin, confirm_move: false, moving_confirmed: false, key_stored: false, proxies, own, shown: Vec::new(), described };
+        let profiles = if kind == Kind::Sync { lib.llm.keys().cloned().collect() } else { Vec::new() };
+        let mut form = SetupForm { kind, values, sel, testing: false, old, sign_in_url: None, code_link: None, origin, confirm_move: false, moving_confirmed: false, key_stored: false, proxies, own, profiles, shown: Vec::new(), described };
         form.sync_columns();
         form
     }
@@ -304,6 +309,7 @@ impl SetupForm {
             Kind::Llm => vec!["documents", "structured_output"],
             Kind::Table => vec!["describe"],
             Kind::Proxy => vec!["proxies", "proxy"],
+            Kind::Sync => vec!["llm"],
             Kind::Storage => vec!["kind", "url", "user", "alias", "folder"],
             _ => vec![],
         }
@@ -322,6 +328,7 @@ impl SetupForm {
                 ("Name", if self.locked(1) { "the preset's" } else { "names it in the list" }),
                 ("URL", if self.locked(2) { "the preset's" } else { "https, with {url} where the paper's address goes" }),
             ],
+            Kind::Sync => &[("LLM profile", "writes :sync's commit subject; none keeps yeda sync; :setup llm adds profiles")],
             Kind::Provider => {
                 let token = match auth_of(&self.values[4]) {
                     Auth::None => "none: this server takes no key",
@@ -409,6 +416,7 @@ impl SetupForm {
             (Kind::Search, 2) => Some(Choice::Sort),
             (Kind::Reference, 0) => Some(Choice::RefKind),
             (Kind::Proxy, 0) => Some(Choice::ProxyPresets),
+            (Kind::Sync, 0) => Some(Choice::SyncProfiles),
             _ => None,
         }
     }
@@ -417,6 +425,7 @@ impl SetupForm {
         match self.kind {
             Kind::Openalex => "openalex",
             Kind::Proxy => "proxy",
+            Kind::Sync => "sync",
             Kind::Keenable => "keenable",
             Kind::Exa => "exa",
             Kind::Parallel => "parallel",
@@ -589,6 +598,17 @@ impl SetupForm {
                 }
                 Setup::Untested
             }
+            Kind::Sync => {
+                match v[0] {
+                    "none" => {}
+                    "" => bail!("pick an LLM profile, or none"),
+                    p if self.profiles.iter().any(|n| n == p) => {
+                        t.insert("llm".into(), p.into());
+                    }
+                    p => bail!("no LLM profile '{p}'; pick one, or none"),
+                }
+                Setup::Untested
+            }
             Kind::Table => {
                 if self.shown.is_empty() {
                     bail!("give it columns");
@@ -656,6 +676,7 @@ pub fn choices(choice: Choice, lib: &Library) -> Vec<(String, String)> {
         Choice::Documents => return Documents::ALL.map(|d| (d.name().to_string(), d.name().to_string())).into(),
         Choice::StructuredOutput => return StructuredOutput::ALL.map(|s| (s.name().to_string(), s.name().to_string())).into(),
         Choice::BoundProviders => return lib.providers.keys().map(|n| (n.clone(), n.clone())).collect(),
+        Choice::SyncProfiles => return std::iter::once("none").chain(lib.llm.keys().map(String::as_str).filter(|n| *n != "none")).map(|n| (n.into(), n.into())).collect(),
         Choice::Models => return Vec::new(),
         Choice::Auth => &[("api-key", "api-key"), ("none", "none")],
         Choice::StorageKinds => &[("local: a folder on this device", "local"), ("webdav: any WebDAV server", "webdav"), ("dropbox", "dropbox")],
@@ -739,6 +760,7 @@ pub fn overview() -> Vec<[String; 3]> {
         ("Web search", "the search providers :discover uses", "setup web-search"),
         ("Library proxies", "the proxies :fetch opens paywalled papers through", "setup proxy"),
         ("Tables", "one row per paper, one column per question the LLM answers", "setup table"),
+        ("Sync summary", "the LLM profile that writes :sync's commit message, or none", "setup sync"),
         ("yeda.toml", "everything else in the library's config", "config library"),
         ("config.toml", "this device's config", "config device"),
     ]
@@ -827,6 +849,25 @@ fn sort_name(f: SortField) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_form_picks_a_profile_or_none() {
+        let cfg = "[providers.p]\nprotocol = \"chat-completions\"\nbase_url = \"https://x.example\"\nauth = \"none\"\n[llm.a]\nprovider = \"p\"\nmodel = \"m\"\n[llm.none]\nprovider = \"p\"\nmodel = \"m\"\n";
+        let lib = Library::parse(Some(cfg), None, [], None).unwrap();
+        assert_eq!(SetupForm::new(Kind::Sync, "", &lib).values, ["none"]);
+        let lib = Library::parse(Some(&format!("{cfg}[sync]\nllm = \"a\"\n")), None, [], None).unwrap();
+        let mut form = SetupForm::new(Kind::Sync, "", &lib);
+        assert_eq!(form.values, ["a"]);
+        assert_eq!(choices(form.choice(0).unwrap(), &lib), [("none".into(), "none".into()), ("a".into(), "a".into())]);
+        assert_eq!(form.section().unwrap().0.to_string(), "llm = \"a\"\n");
+        form.values[0] = "none".into();
+        assert!(form.section().unwrap().0.is_empty());
+        form.values[0] = "b".into();
+        assert!(form.section().unwrap_err().to_string().contains("no LLM profile 'b'"));
+        form.values[0].clear();
+        assert!(form.section().unwrap_err().to_string().contains("pick an LLM profile"));
+        assert_eq!(form.rewritten(), ["llm"]);
+    }
 
     #[test]
     fn choice_fields_offer_known_values() {

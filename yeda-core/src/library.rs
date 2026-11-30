@@ -206,6 +206,7 @@ struct Config {
     graph: Option<crate::graph::Settings>,
     fulltext: Option<crate::fulltext::Settings>,
     cite: Option<CiteSettings>,
+    sync: Option<SyncSettings>,
     web_search: Option<toml::Table>,
 }
 
@@ -215,6 +216,12 @@ struct Config {
 pub struct CiteSettings {
     /// What `:cite` copies without an argument: `bibtex`, a style name, or a `.csl` file.
     pub format: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct SyncSettings {
+    pub llm: Option<String>,
 }
 
 /// The keys of the device config; `locations` may also be in `yeda.toml`.
@@ -246,6 +253,7 @@ pub struct Library {
     /// `[web_search]`, for `:discover`.
     pub web_search: crate::web_search::Settings,
     pub cite: CiteSettings,
+    pub sync: SyncSettings,
     /// Config the user should know about but that does not stop the load.
     pub warnings: Vec<String>,
     pub refs: Vec<Ref>,
@@ -352,6 +360,9 @@ impl Library {
             }
             if let Some(c) = cfg.cite {
                 lib.cite = c;
+            }
+            if let Some(s) = cfg.sync {
+                lib.sync = s;
             }
             if let Some(t) = cfg.web_search {
                 let (settings, warnings) = crate::web_search::Settings::parse(Some(&t)).context(CONFIG)?;
@@ -638,6 +649,18 @@ fn expand_home(p: &str, home: Option<&Path>) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sync_profile_is_optional_and_shared() {
+        let configured = "[sync]\nllm = \"a\"\n";
+        let lib = Library::parse(Some(configured), None, [], None).unwrap();
+        assert_eq!(lib.sync.llm.as_deref(), Some("a"));
+        for config in ["[sync]\n", ""] {
+            let lib = Library::parse(Some(config), None, [], None).unwrap();
+            assert!(lib.sync.llm.is_none());
+        }
+        assert!(Library::parse(None, Some(configured), [], None).is_err());
+    }
+
     #[test]
     fn rejects_keys_that_escape_their_folder() {
         assert_eq!(ref_key("smith2020.toml"), Some("smith2020"));
