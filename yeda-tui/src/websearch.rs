@@ -1,5 +1,6 @@
 //! `:setup web-search`: the provider groups and the two discover limits, as one staged popup.
 
+use crate::nav::{self, Nav};
 use std::collections::HashMap;
 use yeda_core::library::Library;
 use yeda_core::web_search::{Provider, Settings};
@@ -57,37 +58,22 @@ impl WebSearchForm {
         self.rows().iter().position(|r| !matches!(r, Row::Header(_))).unwrap_or(0)
     }
 
-    /// `g`/`G`: the first or last row that can be selected.
-    pub fn select_edge(&mut self, last: bool) {
-        let rows = self.rows();
-        let found = if last { rows.iter().rposition(|r| !matches!(r, Row::Header(_))) } else { rows.iter().position(|r| !matches!(r, Row::Header(_))) };
-        if let Some(i) = found {
-            self.sel = i;
-        }
+    pub fn move_cursor(&mut self, nav: &Nav, page: usize) {
+        self.sel = nav::step_selectable(self.sel, &self.rows(), nav, page, |r| !matches!(r, Row::Header(_)));
     }
 
     pub fn selected(&self) -> Option<Row> {
         self.rows().get(self.sel).copied().filter(|r| !matches!(r, Row::Header(_)))
     }
 
-    pub fn move_cursor(&mut self, down: bool) {
-        let rows = self.rows();
-        if rows.is_empty() {
-            return;
-        }
-        let mut i = self.sel;
-        for _ in 0..rows.len() {
-            i = if down { (i + 1) % rows.len() } else { (i + rows.len() - 1) % rows.len() };
-            if !matches!(rows[i], Row::Header(_)) {
-                self.sel = i;
-                return;
-            }
-        }
+    pub fn group(&self, p: Provider) -> usize {
+        if self.settings.always.contains(&p) { 0 } else if self.settings.fallback.contains(&p) { 1 } else { 2 }
     }
 
     /// Puts the selected provider in a group; the cursor follows it.
     pub fn set_group(&mut self, group: usize) -> bool {
         let Some(Row::Provider(p)) = self.selected() else { return false };
+        if group == self.group(p) { return false; }
         let was_on = self.settings.is_enabled(p);
         for list in [&mut self.settings.always, &mut self.settings.fallback, &mut self.settings.disabled] {
             list.retain(|q| *q != p);
@@ -99,32 +85,6 @@ impl WebSearchForm {
         }
         self.follow(p);
         !was_on && self.settings.is_enabled(p) && p == Provider::ModelProviderWebSearch
-    }
-
-    /// `←/→` on a provider cycles its group; on the two numbers it changes the value.
-    pub fn cycle(&mut self, back: bool) {
-        match self.selected() {
-            Some(Row::Provider(p)) => {
-                let group = if self.settings.always.contains(&p) { 0 } else if self.settings.fallback.contains(&p) { 1 } else { 2 };
-                let next = if back { (group + 2) % 3 } else { (group + 1) % 3 };
-                self.set_group(next);
-            }
-            Some(Row::Queries) => self.nudge(back),
-            Some(Row::Results) => self.nudge(back),
-            _ => {}
-        }
-    }
-
-    fn nudge(&mut self, lower: bool) {
-        match self.selected() {
-            Some(Row::Queries) => {
-                self.settings.discover_queries = if lower { (self.settings.discover_queries - 1).max(*yeda_core::web_search::QUERIES.start()) } else { (self.settings.discover_queries + 1).min(*yeda_core::web_search::QUERIES.end()) };
-            }
-            Some(Row::Results) => {
-                self.settings.discover_results = if lower { (self.settings.discover_results - 1).max(*yeda_core::web_search::RESULTS.start()) } else { (self.settings.discover_results + 1).min(*yeda_core::web_search::RESULTS.end()) };
-            }
-            _ => {}
-        }
     }
 
     fn follow(&mut self, p: Provider) {
@@ -257,8 +217,8 @@ mod tests {
     fn groups_move_and_cursor_skips_headers() {
         let mut f = form();
         assert!(matches!(f.selected(), Some(Row::Provider(Provider::Keenable))));
-        f.move_cursor(true);
-        f.move_cursor(true);
+        f.move_cursor(&Nav::Down, 10);
+        f.move_cursor(&Nav::Down, 10);
         assert_eq!(f.selected(), Some(Row::Provider(Provider::Exa)));
         assert!(!f.set_group(0));
         assert_eq!(f.settings.always, [Provider::Keenable, Provider::Searxng, Provider::Exa]);
@@ -266,14 +226,12 @@ mod tests {
         f.set_group(2);
         assert!(!f.settings.always.contains(&Provider::Exa));
         assert!(f.settings.disabled.contains(&Provider::Exa));
-        f.sel = f.rows().iter().position(|r| *r == Row::Queries).unwrap();
-        f.cycle(false);
-        assert_eq!(f.settings.discover_queries, 4);
-        f.settings.discover_queries = 6;
-        f.cycle(false);
-        assert_eq!(f.settings.discover_queries, 6);
+        f.move_cursor(&Nav::HalfDown, 100);
+        assert_eq!(f.selected(), Some(Row::Results));
+        f.move_cursor(&Nav::HalfUp, 100);
+        assert_eq!(f.selected(), Some(Row::Provider(Provider::Keenable)));
         assert_eq!(f.state(Provider::Searxng), "searx.example.org");
         assert!(f.searxng_in_use());
-        assert_eq!(f.section()["discover_queries"].as_integer(), Some(6));
+        assert_eq!(f.section()["discover_queries"].as_integer(), Some(3));
     }
 }
