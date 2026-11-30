@@ -2056,7 +2056,7 @@ impl App {
                 Ok((_, setup::Setup::Provider(name, _))) if self.lib.providers.contains_key(&name) && form.origin.as_ref().map(|(old, _)| old.as_str()) != Some(name.as_str()) => {
                     self.status = format!("a provider named '{name}' exists already; pick it in :setup provider to edit it");
                 }
-                Ok((section, setup::Setup::Provider(name, p))) if form.origin.is_some() && form.secret().is_none() && p.auth != yeda_core::llm::Auth::None => self.keep_provider_key(section, name, p, false),
+                Ok((section, setup::Setup::Provider(name, p))) if form.origin.is_some() && form.secret().is_none() && p.auth == yeda_core::llm::Auth::ApiKey => self.keep_provider_key(section, name, p, false),
                 Ok((section, setup)) => self.test_and_save_setup(section, setup),
                 Err(e) => self.status = format!("{e:#}"),
             },
@@ -2453,9 +2453,6 @@ impl App {
         let Some(form) = &mut self.setup else { return };
         let Some((old_name, old_url)) = form.origin.clone() else { return };
         let (old, new) = (yeda_secrets::provider_account(&old_name, &old_url), yeda_secrets::provider_account(&name, p.url()));
-        if old_url != p.url() && p.auth == yeda_core::llm::Auth::Oauth {
-            return self.test_and_save_setup(section, setup::Setup::Provider(name, p));
-        }
         let stored = self.secrets.get(&old).cloned();
         if stored.is_none() && !looked_up {
             form.testing = true;
@@ -2475,9 +2472,6 @@ impl App {
         let alias = self.lib.providers.get(&old_name).and_then(|o| o.alias.clone());
         let from_env = yeda_secrets::from_env(&new, p.alias.as_deref()).is_some();
         if stored.is_none() && !from_env && yeda_secrets::from_env(&old, alias.as_deref()).is_none() {
-            if p.auth == yeda_core::llm::Auth::Oauth {
-                return self.run_setup_test(section, setup::Setup::Provider(name, p), None, None);
-            }
             self.status = format!("no key is stored for '{old_name}'; type one in the last field");
             return;
         }
@@ -2509,10 +2503,9 @@ impl App {
     /// Tests the connection the form describes in a thread, signing in first when an oauth provider has no credential; saved when it passes.
     fn test_and_save_setup(&mut self, section: toml::Table, setup: setup::Setup) {
         let Some(form) = &mut self.setup else { return };
-        let secret = form.secret();
         let secret = match &setup {
-            setup::Setup::Provider(_, p) if p.auth == yeda_core::llm::Auth::Oauth => secret.filter(|s| s != "signin"),
-            _ => secret,
+            setup::Setup::Provider(_, p) if p.auth == yeda_core::llm::Auth::Oauth => None,
+            _ => form.secret(),
         };
         let read_store_only = match &setup {
             _ if secret.is_some() => None,
