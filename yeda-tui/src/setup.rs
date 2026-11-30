@@ -332,7 +332,7 @@ impl SetupForm {
             Kind::Provider => {
                 let token = match auth_of(&self.values[4]) {
                     Auth::None => "none: this server takes no key",
-                    Auth::Oauth => "press Enter and open the link yeda shows",
+                    Auth::Oauth => "leave blank and press Enter; if no sign-in is saved, finish signing in in the browser",
                     Auth::ApiKey if self.origin.is_some() => "blank keeps the stored key, moved to the new name or URL if either changed; type one to replace it",
                     Auth::ApiKey => "API key",
                 };

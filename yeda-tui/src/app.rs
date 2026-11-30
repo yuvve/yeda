@@ -2475,6 +2475,9 @@ impl App {
         let alias = self.lib.providers.get(&old_name).and_then(|o| o.alias.clone());
         let from_env = yeda_secrets::from_env(&new, p.alias.as_deref()).is_some();
         if stored.is_none() && !from_env && yeda_secrets::from_env(&old, alias.as_deref()).is_none() {
+            if p.auth == yeda_core::llm::Auth::Oauth {
+                return self.run_setup_test(section, setup::Setup::Provider(name, p), None, None);
+            }
             self.status = format!("no key is stored for '{old_name}'; type one in the last field");
             return;
         }
