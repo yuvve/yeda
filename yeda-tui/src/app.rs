@@ -3340,10 +3340,6 @@ impl App {
     /// runs once the key is there. `None` while it is being read or asked for.
     fn llm_key(&mut self, b: &yeda_core::llm::Bound, retry: Retry) -> Option<Option<String>> {
         let account = yeda_secrets::provider_account(&b.provider, b.url());
-        // A running summary saves renewed sign-ins itself, so the cached copy may be stale.
-        if b.auth() == yeda_core::llm::Auth::Oauth {
-            self.secrets.remove(&account);
-        }
         let got = if b.needs_key() {
             let what = match b.auth() {
                 yeda_core::llm::Auth::Oauth => "sign-in credentials (sign in with :setup provider)",
@@ -3355,6 +3351,13 @@ impl App {
             self.optional_secret(&account, b.settings.alias.as_deref(), retry)
         };
         got.map(|key| self.renewed_credential(b, account, key))
+    }
+
+    fn forget_worker_oauth_key(&mut self, profile: &yeda_core::llm::Bound) {
+        // These workers may rotate the token and save it without updating the session cache.
+        if profile.auth() == yeda_core::llm::Auth::Oauth {
+            self.secrets.remove(&yeda_secrets::provider_account(&profile.provider, profile.url()));
+        }
     }
 
     /// Replaces a credential that is about to expire; a failed renewal keeps the old one, whose
@@ -3499,6 +3502,7 @@ impl App {
             n => format!(" (with {n} context papers)"),
         };
         self.status = format!("critic: asking {name} at {} about {key}{with}…", profile.url());
+        self.forget_worker_oauth_key(&profile);
         let rx = crate::critic::spawn(crate::critic::Input { profile, key: credential, target, pdf: path, context, search });
         self.critic_job = Some(CriticJob { rx, step: self.step.clone(), key, pdf });
         Ok(())
@@ -3550,7 +3554,10 @@ impl App {
             None => (None, None),
             Some(Err(e)) => (None, Some(format!("summary: {e:#}; committing without one"))),
             Some(Ok((_, profile))) => match self.llm_key(&profile, Retry::Command(command.into())) {
-                Some(key) => (Some(crate::sync::Summarizer { profile, key }), None),
+                Some(key) => {
+                    self.forget_worker_oauth_key(&profile);
+                    (Some(crate::sync::Summarizer { profile, key }), None)
+                }
                 None => return,
             },
         };
@@ -3890,6 +3897,7 @@ impl App {
         let total = jobs.len();
         // The server is named, since a shared yeda.toml decides where the paper goes.
         let server = profile.url().to_string();
+        self.forget_worker_oauth_key(&profile);
         std::thread::spawn(move || {
             for (i, job) in jobs.into_iter().enumerate() {
                 if flag.load(Ordering::Relaxed) {
@@ -5556,6 +5564,39 @@ mod tests {
         assert_eq!(app.secrets.get("acct").map(String::as_str), Some("k"));
         assert_eq!(app.query, "zzz");
         assert!(app.busy().is_empty());
+    }
+
+    #[test]
+    fn sync_opens_its_modal_when_the_oauth_credential_arrives() {
+        let mut app = plain_app();
+        app.dir = std::env::temp_dir().join(format!("yeda-sync-oauth-{}", uuid::Uuid::new_v4()));
+        app.lib = yeda_core::library::Library::parse(Some(r#"
+            [providers.p]
+            protocol = "responses"
+            base_url = "https://[::1]/v1"
+            auth = "oauth"
+            sign_in = "chatgpt"
+            [llm.test]
+            provider = "p"
+            model = "m"
+            [sync]
+            llm = "test"
+        "#), None, [], None).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pending = super::PendingSecret {
+            account: yeda_secrets::provider_account("p", "https://[::1]/v1"),
+            label: String::new(),
+            retry: super::Retry::Command("sync".into()),
+        };
+        app.secret_lookup = Some(super::SecretLookup { pending, on_missing: super::OnMissing::Ask, confirmed: false, rx });
+        app.status = super::SECRET_WAIT.into();
+        tx.send(Ok(Some("test-access-token".into()))).unwrap();
+
+        app.poll_secret();
+        app.poll_store();
+
+        assert!(app.mode == super::Mode::Git);
+        assert_ne!(app.status, super::SECRET_WAIT);
     }
 
     #[test]
