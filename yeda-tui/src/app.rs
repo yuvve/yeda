@@ -2179,7 +2179,10 @@ impl App {
                 return;
             }
             match k.code {
-                KeyCode::Enter => picker.typing = false,
+                KeyCode::Enter => {
+                    picker.typing = false;
+                    self.open_selected_setup_entry();
+                }
                 KeyCode::Esc => {
                     picker.typing = false;
                     self.input.clear();
@@ -2220,17 +2223,7 @@ impl App {
                 self.confirming = Some(("setup-delete".into(), option.name.clone()));
                 self.mode = Mode::Confirm;
             }
-            Nav::Open { .. } => {
-                let Some(option) = picker.options.get(picker.sel) else { return };
-                let kind = picker.kind;
-                if kind == setup::Kind::Proxy && yeda_core::fulltext::proxy_preset(&option.name).is_some() {
-                    self.status = format!("{} is a preset and cannot be edited; dd removes it", option.name);
-                    return;
-                }
-                self.setup = Some(SetupForm::new(kind, &option.name, &self.lib));
-                self.mode = Mode::Setup;
-                self.input.clear();
-            }
+            Nav::Open { .. } => self.open_selected_setup_entry(),
             Nav::Add => {
                 self.setup = Some(SetupForm::new(picker.kind, "", &self.lib));
                 self.mode = Mode::Setup;
@@ -2238,6 +2231,19 @@ impl App {
             }
             _ => picker.sel = nav::step(picker.sel, n, &nav, self.page),
         }
+    }
+
+    fn open_selected_setup_entry(&mut self) {
+        let Some(picker) = &self.setup_picker else { return };
+        let Some(option) = picker.options.get(picker.sel) else { return };
+        let kind = picker.kind;
+        if kind == setup::Kind::Proxy && yeda_core::fulltext::proxy_preset(&option.name).is_some() {
+            self.status = format!("{} is a preset and cannot be edited; dd removes it", option.name);
+            return;
+        }
+        self.setup = Some(SetupForm::new(kind, &option.name, &self.lib));
+        self.mode = Mode::Setup;
+        self.input.clear();
     }
 
     fn delete_setup_entry(&mut self, name: &str) {
@@ -2948,7 +2954,14 @@ impl App {
                         self.choose(pick);
                     }
                 }
-                KeyCode::Enter => c.typing = None,
+                KeyCode::Enter => {
+                    c.typing = None;
+                    if let Some(pick) = c.options.get(c.sel).map(|o| o.pick.clone()) {
+                        self.input.clear();
+                        self.cursor_back = 0;
+                        self.choose(pick);
+                    }
+                }
                 KeyCode::Tab if typing == Typing::Filter && !ctrl && !k.modifiers.contains(KeyModifiers::SHIFT) => {
                     if let Some(ChooserOption { pick: Pick::Existing(name), .. }) = c.options.get(c.sel) {
                         self.input.clone_from(name);
@@ -6008,6 +6021,19 @@ mod tests {
         assert!(app.setup.as_ref().unwrap().values.iter().all(String::is_empty));
         app.submit(super::Prompt::Command, "setup llm extra");
         assert!(app.status.starts_with("usage: :setup"));
+    }
+
+    #[test]
+    fn enter_while_filtering_a_picker_takes_the_highlighted_entry() {
+        let providers = "[providers.alpha]\nprotocol = \"chat-completions\"\nbase_url = \"https://a.example\"\nauth = \"none\"\n[providers.beta]\nprotocol = \"chat-completions\"\nbase_url = \"https://b.example\"\nauth = \"none\"\n";
+        let lib = yeda_core::library::Library::parse(Some(providers), None, [], None).unwrap();
+        let mut app = super::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
+        app.submit(super::Prompt::Command, "setup provider");
+        for key in "/bet".chars().map(KeyCode::Char).chain([KeyCode::Enter]) {
+            app.on_key(key.into());
+        }
+        assert!(app.mode == super::Mode::Setup);
+        assert_eq!(app.setup.as_ref().unwrap().values[0], "beta");
     }
 
     #[test]

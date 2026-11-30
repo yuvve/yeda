@@ -140,6 +140,15 @@ pub struct Hits {
     pub year: Vec<u32>,
 }
 
+/// Where a query matched one value of a reference field, as char indices. `field` is the name the
+/// details list gives it: key, title, authors, year, doi, type, status, tags, collections, or an extra's name.
+#[derive(Debug, PartialEq)]
+pub struct FieldHit {
+    pub field: String,
+    pub value: usize,
+    pub indices: Vec<u32>,
+}
+
 pub struct Searcher {
     matcher: Matcher,
     buf: Vec<char>,
@@ -206,6 +215,70 @@ impl Searcher {
             hit.dedup();
         }
         hits
+    }
+
+    /// Where `q` matched each value of `r`'s fields, for the details list; only what the search used.
+    pub fn field_hits(&mut self, q: &Query, r: &Ref) -> Vec<FieldHit> {
+        let mut found: Vec<FieldHit> = Vec::new();
+        for (name, value) in &q.fields {
+            let field = match name.as_str() {
+                "text" => continue,
+                "author" | "authors" => "authors",
+                "tag" => "tags",
+                "coll" | "collection" => "collections",
+                other => other,
+            };
+            if value.is_empty() || value.starts_with('!') {
+                continue;
+            }
+            for (i, text) in field_values(r, name).iter().enumerate() {
+                if let Some(indices) = value.split('|').find_map(|alt| self.indices(&escape_spaces(alt), text)) {
+                    found.push(FieldHit { field: field.into(), value: i, indices });
+                }
+            }
+        }
+        let year = r.year.map(|y| y.to_string()).unwrap_or_default();
+        let mut parts: Vec<(&str, usize, usize, usize)> = Vec::new();
+        let mut at = 0;
+        let mut part = |field: &'static str, value: usize, text: &str, at: &mut usize| {
+            let len = text.chars().count();
+            parts.push((field, value, *at, len));
+            *at += len + 1;
+        };
+        part("key", 0, &r.key, &mut at);
+        part("title", 0, &r.title, &mut at);
+        for (i, a) in r.authors.iter().enumerate() {
+            part("authors", i, a, &mut at);
+        }
+        if r.authors.is_empty() {
+            at += 1;
+        }
+        part("year", 0, &year, &mut at);
+        for (i, t) in r.tags.iter().enumerate() {
+            part("tags", i, t, &mut at);
+        }
+        let hay = format!("{} {} {} {} {}", r.key, r.title, r.authors.join(" "), year, r.tags.join(" "));
+        for word in words(&q.free) {
+            let Some(indices) = word.split('|').find_map(|alt| self.indices(alt, &hay)) else { continue };
+            for index in indices.into_iter().map(|i| i as usize) {
+                if let Some(&(field, value, start, _)) = parts.iter().find(|(_, _, start, len)| (*start..start + len).contains(&index)) {
+                    found.push(FieldHit { field: field.into(), value, indices: vec![(index - start) as u32] });
+                }
+            }
+        }
+        found.sort_by(|a, b| (&a.field, a.value).cmp(&(&b.field, b.value)));
+        let mut merged: Vec<FieldHit> = Vec::new();
+        for hit in found {
+            match merged.last_mut() {
+                Some(last) if last.field == hit.field && last.value == hit.value => last.indices.extend(hit.indices),
+                _ => merged.push(hit),
+            }
+        }
+        for hit in &mut merged {
+            hit.indices.sort_unstable();
+            hit.indices.dedup();
+        }
+        merged
     }
 
     pub fn fuzzy(&mut self, needle: &str, hay: &str) -> bool {
@@ -359,5 +432,15 @@ mod tests {
         assert_eq!((hits.title, hits.author, hits.year), (vec![0, 1, 2, 3], vec![0, 1, 3, 4], vec![0, 1, 2, 3]));
         assert_eq!(s.hits(&parse("!deep"), &r), Hits::default());
         assert_eq!(s.hits(&parse("tag:ml text:deep doi:x"), &r), Hits::default());
+    }
+
+    #[test]
+    fn field_hits_name_each_value_the_search_used() {
+        let r = Ref { key: "k1".into(), title: "Deep Learning".into(), authors: vec!["Doe, Jane".into(), "Smith, John".into()], year: Some(2016), tags: vec!["ml".into(), "vision".into()], status: "Read".into(), ..Default::default() };
+        let mut s = Searcher::new();
+        let hit = |field: &str, value: usize, indices: &[u32]| FieldHit { field: field.into(), value, indices: indices.to_vec() };
+        assert_eq!(s.field_hits(&parse("tag:vis status:^re"), &r), vec![hit("status", 0, &[0, 1]), hit("tags", 1, &[0, 1, 2])]);
+        assert_eq!(s.field_hits(&parse("smth"), &r), vec![hit("authors", 1, &[0, 1, 3, 4])]);
+        assert_eq!(s.field_hits(&parse("!deep text:deep"), &r), vec![]);
     }
 }

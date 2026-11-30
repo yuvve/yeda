@@ -6,7 +6,7 @@ use crate::app::{App, Chooser, GraphTab, GUIDE, HelpPage, Mode, Pane, PickKind, 
 use crate::keydoc;
 use crate::keys::{self, Keymap};
 use yeda_core::browse::SortField;
-use yeda_core::search::{self, FILTER_FIELDS, Hits};
+use yeda_core::search::{self, FILTER_FIELDS, FieldHit, Hits};
 use yeda_core::assist::{Action, Step};
 use yeda_core::annotations::Annotation;
 use yeda_core::browse::Filter;
@@ -129,25 +129,33 @@ fn field(lines: &mut Vec<Line<'static>>, name: &str, value: Vec<Span<'static>>) 
     }
 }
 
-fn details(r: &Ref, lib: &Library) -> Text<'static> {
-    let mut lines = vec![Line::from(r.title.clone()).bold(), Line::default()];
-    let text = |s: String| vec![Span::raw(s)];
-    field(&mut lines, "key", text(r.key.clone()));
-    field(&mut lines, "type", text(r.kind.clone()));
-    field(&mut lines, "authors", text(r.authors.join("; ")));
-    field(&mut lines, "year", text(r.year.map(|y| y.to_string()).unwrap_or_default()));
-    field(&mut lines, "doi", text(r.doi.clone().unwrap_or_default()));
-    field(&mut lines, "status", text(r.status.clone()));
-    let tags = r.tags.iter().enumerate().flat_map(|(i, t)| {
-        [Span::raw(if i > 0 { ", " } else { "" }), Span::styled(t.clone(), tag_style(lib, t))]
-    });
-    field(&mut lines, "tags", tags.collect());
-    field(&mut lines, "collections", text(r.collections.join(", ")));
+fn hits_of<'a>(hits: &'a [FieldHit], field: &str, value: usize) -> &'a [u32] {
+    hits.iter().find(|h| h.field == field && h.value == value).map_or(&[], |h| &h.indices)
+}
+
+fn details(r: &Ref, lib: &Library, hits: &[FieldHit]) -> Text<'static> {
+    let mut lines = vec![Line::from(hit_spans(&r.title, hits_of(hits, "title", 0), Style::new().bold())), Line::default()];
+    let single = |name: &str, text: String| hit_spans(&text, hits_of(hits, name, 0), Style::new());
+    let joined = |name: &str, values: &[String], separator: &'static str, style: &dyn Fn(&str) -> Style| -> Vec<Span<'static>> {
+        values
+            .iter()
+            .enumerate()
+            .flat_map(|(i, v)| [vec![Span::raw(if i > 0 { separator } else { "" })], hit_spans(v, hits_of(hits, name, i), style(v))].concat())
+            .collect()
+    };
+    field(&mut lines, "key", single("key", r.key.clone()));
+    field(&mut lines, "type", single("type", r.kind.clone()));
+    field(&mut lines, "authors", joined("authors", &r.authors, "; ", &|_| Style::new()));
+    field(&mut lines, "year", single("year", r.year.map(|y| y.to_string()).unwrap_or_default()));
+    field(&mut lines, "doi", single("doi", r.doi.clone().unwrap_or_default()));
+    field(&mut lines, "status", single("status", r.status.clone()));
+    field(&mut lines, "tags", joined("tags", &r.tags, ", ", &|t| tag_style(lib, t)));
+    field(&mut lines, "collections", joined("collections", &r.collections, ", ", &|_| Style::new()));
     for p in &r.pdfs {
-        field(&mut lines, "pdf", text(format!("{}:{}", p.location, p.path)));
+        field(&mut lines, "pdf", vec![Span::raw(format!("{}:{}", p.location, p.path))]);
     }
     for (k, v) in &r.extra {
-        field(&mut lines, k, text(v.as_str().map(String::from).unwrap_or_else(|| v.to_string())));
+        field(&mut lines, k, single(k, v.as_str().map(String::from).unwrap_or_else(|| v.to_string())));
     }
     Text::from(lines)
 }
@@ -428,7 +436,14 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     } else if app.right == RightView::Tables && app.table.is_some() {
         draw_table(f, app, detail);
     } else {
-        let text = app.selected().map(|r| details(r, &app.lib)).unwrap_or_default();
+        let text = match app.visible.get(app.sel) {
+            Some(&i) => {
+                let r = &app.lib.refs[i];
+                let hits = query.as_ref().map_or_else(Vec::new, |q| app.searcher.field_hits(q, r));
+                details(r, &app.lib, &hits)
+            }
+            None => Text::default(),
+        };
         f.render_widget(
             Paragraph::new(text).wrap(Wrap { trim: false }).block(block("Details".into(), false)),
             detail,
@@ -1872,24 +1887,33 @@ mod tests {
         assert_eq!((hit.as_str(), rest.as_str()), ("DpL", "ee earning"));
     }
 
+    fn underlined(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>, x: std::ops::Range<u16>) -> String {
+        let buffer = terminal.backend().buffer();
+        let hit = |c: &ratatui::buffer::Cell| c.fg == ratatui::style::Color::Yellow && c.modifier.contains(ratatui::style::Modifier::UNDERLINED);
+        (0..buffer.area.height).flat_map(|y| x.clone().map(move |x| (x, y))).filter(|&(x, y)| hit(&buffer[(x, y)])).map(|(x, y)| buffer[(x, y)].symbol().to_owned()).collect()
+    }
+
     #[test]
-    fn a_fuzzy_search_underlines_what_matched_in_the_list() {
+    fn a_fuzzy_search_underlines_what_matched_in_the_list_and_in_the_details() {
         use ratatui::crossterm::event::{KeyCode, KeyEvent};
-        let lib = yeda_core::library::Library::parse(None, None, [("a".to_string(), "title = \"Deep Learning\"\n".to_string())], None).unwrap();
+        let r = "title = \"Deep Learning\"\nauthors = [\"Smith, John\"]\ntags = [\"ml\"]\n";
+        let lib = yeda_core::library::Library::parse(None, None, [("a".to_string(), r.to_string())], None).unwrap();
         let mut app = crate::app::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
         for key in "/dplearn".chars().map(KeyCode::Char).chain([KeyCode::Enter]) {
             app.on_key(KeyEvent::from(key));
         }
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 20)).unwrap();
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 20)).unwrap();
         terminal.draw(|f| super::draw(f, &mut app)).unwrap();
-        let hit: String = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .filter(|c| c.fg == ratatui::style::Color::Yellow && c.modifier.contains(ratatui::style::Modifier::UNDERLINED))
-            .map(|c| c.symbol())
-            .collect();
-        assert_eq!(hit, "DpLearn");
+        assert_eq!(underlined(&terminal, 28..84), "DpLearn", "list");
+        assert_eq!(underlined(&terminal, 84..140), "DpLearn", "details title; the author and tags did not match");
+
+        for key in [KeyEvent::new(KeyCode::Char('/'), ratatui::crossterm::event::KeyModifiers::NONE), KeyEvent::new(KeyCode::Char('u'), ratatui::crossterm::event::KeyModifiers::CONTROL)] {
+            app.on_key(key);
+        }
+        for key in "tag:ml author:smth".chars().map(KeyCode::Char).chain([KeyCode::Enter]) {
+            app.on_key(KeyEvent::from(key));
+        }
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        assert_eq!(underlined(&terminal, 84..140), "Smthml", "details authors then tags; not the title");
     }
 }

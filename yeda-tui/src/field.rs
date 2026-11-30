@@ -39,7 +39,13 @@ impl Edit {
     pub fn set_base(&mut self, base: Vec<Opt>, s: &mut Searcher) {
         self.base = base;
         self.refresh(s);
-        self.sel = if self.typed { None } else { self.base.iter().position(|o| o.value == self.buf) };
+        self.sel = if self.typed { self.first() } else { self.base.iter().position(|o| o.value == self.buf) };
+    }
+
+    /// The first match, once something is typed; an empty field has nothing to take.
+    fn first(&self) -> Option<usize> {
+        let typed = if self.kind == Kind::Segments { self.buf.rsplit('|').next().unwrap_or_default() } else { &self.buf };
+        (!self.shown.is_empty() && !typed.trim().is_empty()).then_some(0)
     }
 
     pub fn label(&self, shown: usize) -> &str {
@@ -86,7 +92,12 @@ impl Edit {
         match (k.code, ctrl) {
             (KeyCode::Esc, _) => return Done::Cancel,
             (KeyCode::Up, _) | (KeyCode::Char('p'), true) if len > 0 => {
-                self.sel = Some(self.sel.filter(|&i| i > 0).map_or(len - 1, |i| i - 1));
+                // Free fields can step up past the first option to the typed text itself.
+                self.sel = match self.sel {
+                    Some(0) if self.kind != Kind::Pick => None,
+                    Some(i) if i > 0 => Some(i - 1),
+                    _ => Some(len - 1),
+                };
             }
             (KeyCode::Down, _) | (KeyCode::Char('n'), true) if len > 0 => {
                 self.sel = Some(self.sel.map_or(0, |i| (i + 1) % len));
@@ -96,8 +107,8 @@ impl Edit {
                     self.buf = value;
                     self.back = 0;
                     self.typed = true;
-                    self.sel = None;
                     self.refresh(s);
+                    self.sel = self.first();
                 }
             }
             (KeyCode::Enter, _) | (KeyCode::Char('s'), true) => {
@@ -114,8 +125,8 @@ impl Edit {
             {
                 if edit_line(&mut self.buf, &mut self.back, code, ctrl) {
                     self.typed = true;
-                    self.sel = None;
                     self.refresh(s);
+                    self.sel = self.first();
                 }
             }
             (code, _) => { edit_line(&mut self.buf, &mut self.back, code, ctrl); }
@@ -137,13 +148,24 @@ mod tests {
     }
 
     #[test]
-    fn free_fields_keep_typed_text_until_an_option_is_highlighted() {
-        let mut edit = Edit::new("jo", Kind::Free, options(), false);
-        key(&mut edit, KeyCode::Char('n'));
-        assert_eq!(key(&mut edit, KeyCode::Enter), Done::Commit("jon".into()));
+    fn free_fields_take_the_highlighted_match_or_the_typed_text_when_nothing_matches() {
         let mut edit = Edit::new("", Kind::Free, options(), false);
-        key(&mut edit, KeyCode::Down);
-        assert_eq!(key(&mut edit, KeyCode::Enter), Done::Commit("Johnson".into()));
+        for c in "jon".chars() {
+            key(&mut edit, KeyCode::Char(c));
+        }
+        let best = edit.sel.map(|i| edit.label(i).to_owned()).expect("the first match is highlighted");
+        assert_eq!(key(&mut edit, KeyCode::Enter), Done::Commit(best));
+        let mut edit = Edit::new("", Kind::Free, options(), false);
+        for c in "xyz".chars() {
+            key(&mut edit, KeyCode::Char(c));
+        }
+        assert_eq!(key(&mut edit, KeyCode::Enter), Done::Commit("xyz".into()));
+        let mut edit = Edit::new("", Kind::Free, options(), false);
+        for c in "jo".chars() {
+            key(&mut edit, KeyCode::Char(c));
+        }
+        key(&mut edit, KeyCode::Up);
+        assert_eq!(key(&mut edit, KeyCode::Enter), Done::Commit("jo".into()));
     }
 
     #[test]
