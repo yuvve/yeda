@@ -14,6 +14,7 @@ pub mod ids;
 pub mod library;
 pub mod llm;
 pub mod search;
+pub mod sync;
 pub mod tables;
 pub mod web_search;
 #[cfg(feature = "zotero")]

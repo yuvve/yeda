@@ -66,6 +66,8 @@ model = "qwen3"
 documents = "text"
 ```
 
+With `:setup sync`, pick an LLM profile to summarize changes in `:sync`'s commit message. This sets `[sync] llm = "<profile>"` in `yeda.toml`. The selected provider receives the staged library diff. The sync window shows the subject and a list grouped by type of change, with counts where available. With `none`, or if the summary fails, the message uses `yeda sync` and file counts. The `yeda sync` CLI never sends the diff to an LLM.
+
 A plan can only use `:add`, `:fetch`, `:summarize`, `:discover`, `:search`, `:cache`, `:extract`, `:cite`, `:table`, `:graph`, `:export`, `:save`, `:tag` and `:sync`. The request, the names of collections, tags, tables and locations, and the titles of the marked (else selected) references go to the LLM server.
 
 Search providers for `:discover` are set with `:setup web-search`.

@@ -1742,7 +1742,7 @@ impl App {
             .collect();
         scored.sort_by_key(|s| std::cmp::Reverse(s.0));
         let mut options: Vec<(String, String)> = scored.into_iter().map(|(_, label, value)| (label, value)).collect();
-        if !query.is_empty() && !options.iter().any(|(_, value)| value == &query) {
+        if c.choice != setup::Choice::SyncProfiles && !query.is_empty() && !options.iter().any(|(_, value)| value == &query) {
             options.push((format!("+ use \"{query}\""), query));
         }
         let Some(c) = &mut self.combo else { return };
@@ -2056,7 +2056,7 @@ impl App {
                 Ok((_, setup::Setup::Provider(name, _))) if self.lib.providers.contains_key(&name) && form.origin.as_ref().map(|(old, _)| old.as_str()) != Some(name.as_str()) => {
                     self.status = format!("a provider named '{name}' exists already; pick it in :setup provider to edit it");
                 }
-                Ok((section, setup::Setup::Provider(name, p))) if form.origin.is_some() && form.secret().is_none() && p.auth != yeda_core::llm::Auth::None => self.keep_provider_key(section, name, p, false),
+                Ok((section, setup::Setup::Provider(name, p))) if form.origin.is_some() && form.secret().is_none() && p.auth == yeda_core::llm::Auth::ApiKey => self.keep_provider_key(section, name, p, false),
                 Ok((section, setup)) => self.test_and_save_setup(section, setup),
                 Err(e) => self.status = format!("{e:#}"),
             },
@@ -2453,9 +2453,6 @@ impl App {
         let Some(form) = &mut self.setup else { return };
         let Some((old_name, old_url)) = form.origin.clone() else { return };
         let (old, new) = (yeda_secrets::provider_account(&old_name, &old_url), yeda_secrets::provider_account(&name, p.url()));
-        if old_url != p.url() && p.auth == yeda_core::llm::Auth::Oauth {
-            return self.test_and_save_setup(section, setup::Setup::Provider(name, p));
-        }
         let stored = self.secrets.get(&old).cloned();
         if stored.is_none() && !looked_up {
             form.testing = true;
@@ -2506,7 +2503,10 @@ impl App {
     /// Tests the connection the form describes in a thread, signing in first when an oauth provider has no credential; saved when it passes.
     fn test_and_save_setup(&mut self, section: toml::Table, setup: setup::Setup) {
         let Some(form) = &mut self.setup else { return };
-        let secret = form.secret();
+        let secret = match &setup {
+            setup::Setup::Provider(_, p) if p.auth == yeda_core::llm::Auth::Oauth => None,
+            _ => form.secret(),
+        };
         let read_store_only = match &setup {
             _ if secret.is_some() => None,
             setup::Setup::Searxng(_) => Some(false),
@@ -2653,6 +2653,7 @@ impl App {
             setup::Kind::Llm => vec!["llm", &name],
             setup::Kind::Table => vec!["tables", &name],
             setup::Kind::Proxy => vec!["fulltext"],
+            setup::Kind::Sync => vec!["sync"],
             _ => vec!["locations", &name],
         };
         let omitted_when_empty = form.rewritten();
@@ -3174,8 +3175,9 @@ impl App {
                         "table" => setup::Kind::Table,
                         "openalex" => setup::Kind::Openalex,
                         "proxy" => setup::Kind::Proxy,
+                        "sync" => setup::Kind::Sync,
                         _ => {
-                            self.status = "usage: :setup [provider|llm|storage|table|openalex|web-search|proxy]".into();
+                            self.status = "usage: :setup [provider|llm|storage|table|openalex|web-search|proxy|sync]".into();
                             return;
                         }
                     };
@@ -3192,6 +3194,7 @@ impl App {
                             });
                         }
                         self.mode = Mode::Setup;
+                        self.sync_combo();
                     }
                 }
                 ("config", which) => match which.trim() {
@@ -3227,7 +3230,7 @@ impl App {
                     self.setup = Some(SetupForm::new(setup::Kind::Reference, "", &self.lib));
                     self.mode = Mode::Setup;
                 }
-                ("sync", _) => self.start_git("sync", crate::sync::run),
+                ("sync", _) => self.start_sync(text),
                 ("diff", _) => self.open_diff(),
                 ("git-init", url) => {
                     let url = Some(url.trim().to_string()).filter(|u| !u.is_empty());
@@ -3337,10 +3340,6 @@ impl App {
     /// runs once the key is there. `None` while it is being read or asked for.
     fn llm_key(&mut self, b: &yeda_core::llm::Bound, retry: Retry) -> Option<Option<String>> {
         let account = yeda_secrets::provider_account(&b.provider, b.url());
-        // A running summary saves renewed sign-ins itself, so the cached copy may be stale.
-        if b.auth() == yeda_core::llm::Auth::Oauth {
-            self.secrets.remove(&account);
-        }
         let got = if b.needs_key() {
             let what = match b.auth() {
                 yeda_core::llm::Auth::Oauth => "sign-in credentials (sign in with :setup provider)",
@@ -3352,6 +3351,13 @@ impl App {
             self.optional_secret(&account, b.settings.alias.as_deref(), retry)
         };
         got.map(|key| self.renewed_credential(b, account, key))
+    }
+
+    fn forget_worker_oauth_key(&mut self, profile: &yeda_core::llm::Bound) {
+        // These workers may rotate the token and save it without updating the session cache.
+        if profile.auth() == yeda_core::llm::Auth::Oauth {
+            self.secrets.remove(&yeda_secrets::provider_account(&profile.provider, profile.url()));
+        }
     }
 
     /// Replaces a credential that is about to expire; a failed renewal keeps the old one, whose
@@ -3496,6 +3502,7 @@ impl App {
             n => format!(" (with {n} context papers)"),
         };
         self.status = format!("critic: asking {name} at {} about {key}{with}…", profile.url());
+        self.forget_worker_oauth_key(&profile);
         let rx = crate::critic::spawn(crate::critic::Input { profile, key: credential, target, pdf: path, context, search });
         self.critic_job = Some(CriticJob { rx, step: self.step.clone(), key, pdf });
         Ok(())
@@ -3535,6 +3542,31 @@ impl App {
             }
             self.log.write(&self.status);
         }
+    }
+
+    fn start_sync(&mut self, command: &str) {
+        if self.git.as_ref().is_some_and(|g| g.done.is_none()) {
+            self.mode = Mode::Git;
+            return;
+        }
+        let profile = self.lib.sync.llm.as_deref().map(|name| self.lib.llm_profile(Some(name)));
+        let (summarizer, problem) = match profile {
+            None => (None, None),
+            Some(Err(e)) => (None, Some(format!("summary: {e:#}; committing without one"))),
+            Some(Ok((_, profile))) => match self.llm_key(&profile, Retry::Command(command.into())) {
+                Some(key) => {
+                    self.forget_worker_oauth_key(&profile);
+                    (Some(crate::sync::Summarizer { profile, key }), None)
+                }
+                None => return,
+            },
+        };
+        self.start_git("sync", move |dir, log| {
+            if let Some(problem) = problem {
+                log(problem);
+            }
+            crate::sync::run(dir, summarizer.as_ref(), log)
+        });
     }
 
     /// Runs `task` in the background, showing git's output in a modal as it comes.
@@ -3865,6 +3897,7 @@ impl App {
         let total = jobs.len();
         // The server is named, since a shared yeda.toml decides where the paper goes.
         let server = profile.url().to_string();
+        self.forget_worker_oauth_key(&profile);
         std::thread::spawn(move || {
             for (i, job) in jobs.into_iter().enumerate() {
                 if flag.load(Ordering::Relaxed) {
@@ -5531,6 +5564,39 @@ mod tests {
         assert_eq!(app.secrets.get("acct").map(String::as_str), Some("k"));
         assert_eq!(app.query, "zzz");
         assert!(app.busy().is_empty());
+    }
+
+    #[test]
+    fn sync_opens_its_modal_when_the_oauth_credential_arrives() {
+        let mut app = plain_app();
+        app.dir = std::env::temp_dir().join(format!("yeda-sync-oauth-{}", uuid::Uuid::new_v4()));
+        app.lib = yeda_core::library::Library::parse(Some(r#"
+            [providers.p]
+            protocol = "responses"
+            base_url = "https://[::1]/v1"
+            auth = "oauth"
+            sign_in = "chatgpt"
+            [llm.test]
+            provider = "p"
+            model = "m"
+            [sync]
+            llm = "test"
+        "#), None, [], None).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pending = super::PendingSecret {
+            account: yeda_secrets::provider_account("p", "https://[::1]/v1"),
+            label: String::new(),
+            retry: super::Retry::Command("sync".into()),
+        };
+        app.secret_lookup = Some(super::SecretLookup { pending, on_missing: super::OnMissing::Ask, confirmed: false, rx });
+        app.status = super::SECRET_WAIT.into();
+        tx.send(Ok(Some("test-access-token".into()))).unwrap();
+
+        app.poll_secret();
+        app.poll_store();
+
+        assert!(app.mode == super::Mode::Git);
+        assert_ne!(app.status, super::SECRET_WAIT);
     }
 
     #[test]

@@ -556,6 +556,7 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
         crate::setup::Kind::Parallel => "Parallel API key",
         crate::setup::Kind::Firecrawl => "Firecrawl API key",
         crate::setup::Kind::Searxng => "SearXNG",
+        crate::setup::Kind::Sync => "Sync summary",
     };
     let mut height = fields.len() as u16 + 3 + hint_lines.len() as u16;
     if let Some((intro, url)) = link {
@@ -566,7 +567,7 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
     let footer = if app.combo.as_ref().is_some_and(|c| c.open) {
         " ↓/↑ pick · Enter use · Esc close ".into()
     } else {
-        format!(" Tab/↓ next · Enter {} · Esc cancel ", if matches!(form.kind, crate::setup::Kind::Search | crate::setup::Kind::Reference | crate::setup::Kind::Proxy | crate::setup::Kind::Table | crate::setup::Kind::Provider) { "save" } else { "test and save" })
+        format!(" Tab/↓ next · Enter {} · Esc cancel ", if matches!(form.kind, crate::setup::Kind::Search | crate::setup::Kind::Reference | crate::setup::Kind::Proxy | crate::setup::Kind::Table | crate::setup::Kind::Provider | crate::setup::Kind::Sync) { "save" } else { "test and save" })
     };
     f.render_widget(Paragraph::new(lines).block(block(format!(" {what} ·{footer}"), true)), area);
     if let Some(c) = &app.combo

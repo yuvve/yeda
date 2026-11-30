@@ -166,7 +166,7 @@ fn dispatch(command: &str, a: Args) -> Result<()> {
         "discover" => discover(&lib, &a),
         "summarize" => summarize(&mut lib, &dir, &a),
         "sync" => {
-            let report = crate::sync::run(&dir, &|line| eprintln!("{line}"))?;
+            let report = crate::sync::run(&dir, None, &|line| eprintln!("{line}"))?;
             eprintln!("{report}");
             Ok(())
         }

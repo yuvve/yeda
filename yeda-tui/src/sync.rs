@@ -3,6 +3,9 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use yeda_core::annotations;
+use yeda_core::llm::Bound;
+use yeda_core::sync as summary;
+use yeda_net::llm;
 
 fn git(dir: &Path) -> Command {
     let mut c = Command::new("git");
@@ -112,12 +115,18 @@ fn files_count(n: usize) -> String {
     format!("{n} file{}", if n == 1 { "" } else { "s" })
 }
 
+pub struct Summarizer {
+    pub profile: Bound,
+    pub key: Option<String>,
+}
+
 /// Commits everything, merges the upstream branch and pushes; returns what happened.
-pub fn run(dir: &Path, log: Log) -> Result<String> {
+pub fn run(dir: &Path, summarizer: Option<&Summarizer>, log: Log) -> Result<String> {
     require_repository(dir)?;
     add_all(dir)?;
     if !output(dir, &["diff", "--cached", "--quiet"])?.status.success() {
-        log(stdout(dir, &["commit", "-m", "yeda sync"])?.trim_end().to_string());
+        let message = commit_message(dir, summarizer, log)?;
+        log(stdout(dir, &["commit", "-m", &message])?.trim_end().to_string());
     }
     if !streamed(dir, &["fetch"], log)? {
         bail!("git fetch failed; {NO_CREDENTIALS}");
@@ -149,6 +158,51 @@ pub fn run(dir: &Path, log: Log) -> Result<String> {
     })
 }
 
+fn commit_message(dir: &Path, summarizer: Option<&Summarizer>, log: Log) -> Result<String> {
+    let staged = stdout(dir, &[&["diff", "--cached", "--name-status", "--no-renames", "-z", "--"][..], &DATA].concat())?;
+    let counts = summary::counts(status_paths(&staged));
+    let message = summarizer.and_then(|s| {
+        log(format!("summarizing the changes with {} at {}…", s.profile.profile, s.profile.url()));
+        match summarize(dir, s, &counts, log) {
+            Ok(Some(message)) => Some(message),
+            Ok(None) => {
+                log("summary: expected a subject and a list of changes; committing without a summary".into());
+                None
+            }
+            Err(e) => {
+                log(format!("summary: {e:#}; committing without one"));
+                None
+            }
+        }
+    });
+    let message = message.unwrap_or_else(|| summary::fallback_message(&counts));
+    for line in message.lines() {
+        log(line.into());
+    }
+    Ok(message)
+}
+
+fn summarize(dir: &Path, s: &Summarizer, counts: &str, log: Log) -> Result<Option<String>> {
+    let diff = stdout(dir, &[&["diff", "--cached", "--no-renames", "--"][..], &DATA].concat())?;
+    let request = summary::summary_request(counts, &diff);
+    let mut key = s.key.clone();
+    crate::ops::renew_credential(&s.profile, &mut key, false)?;
+    let send = |key: Option<&str>| llm::text(&s.profile, summary::SUMMARY_SYSTEM, &request, key);
+    let reply = match send(key.as_deref()) {
+        Err(e) if llm::is_unauthorized(&e) && crate::ops::renew_credential(&s.profile, &mut key, true)? => send(key.as_deref()),
+        sent => sent,
+    }?;
+    if let Some(usage) = reply.usage.summary() {
+        log(format!("summary: {usage}"));
+    }
+    Ok(summary::summary_message(&reply.text))
+}
+
+fn status_paths(diff: &str) -> impl Iterator<Item = (char, &str)> {
+    let mut fields = diff.split_terminator('\0');
+    std::iter::from_fn(move || Some((fields.next()?.chars().next().unwrap_or('M'), fields.next()?)))
+}
+
 /// A file that differs from the last commit.
 pub struct Change {
     /// A added, D deleted, M modified, or git's letter for anything else.
@@ -162,11 +216,7 @@ pub fn changes(dir: &Path) -> Result<Vec<Change>> {
     require_repository(dir)?;
     let tracked = stdout(dir, &[&["diff", "HEAD", "--name-status", "--no-renames", "-z", "--"][..], &DATA].concat())?;
     let untracked = stdout(dir, &[&["ls-files", "--others", "--exclude-standard", "-z", "--"][..], &DATA].concat())?;
-    let mut fields = tracked.split_terminator('\0');
-    let mut changes = Vec::new();
-    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
-        changes.push(Change { status: status.chars().next().unwrap_or('M'), path: path.into(), untracked: false });
-    }
+    let mut changes: Vec<_> = status_paths(&tracked).map(|(status, path)| Change { status, path: path.into(), untracked: false }).collect();
     changes.extend(untracked.split_terminator('\0').map(|path| Change { status: 'A', path: path.into(), untracked: true }));
     changes.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(changes)
@@ -218,6 +268,38 @@ fn resolve<'a>(dir: &Path, conflicts: impl Iterator<Item = &'a str>) -> Result<(
 mod tests {
     use super::*;
 
+    fn clone(root: &Path, name: &str) -> std::path::PathBuf {
+        stdout(root, &["clone", "-q", "remote.git", name]).unwrap();
+        let dir = root.join(name);
+        stdout(&dir, &["config", "user.email", "t@t"]).unwrap();
+        stdout(&dir, &["config", "user.name", "t"]).unwrap();
+        dir
+    }
+
+    #[test]
+    fn summary_failure_still_commits() {
+        let root = std::env::temp_dir().join(format!("yeda-sync-summary-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        stdout(&root, &["init", "-q", "--bare", "remote.git"]).unwrap();
+        let dir = clone(&root, "library");
+        stdout(&dir, &["commit", "-q", "--allow-empty", "-m", "base"]).unwrap();
+        stdout(&dir, &["push", "-q", "-u", "origin", "HEAD"]).unwrap();
+        yeda_fs::write_atomic(&dir.join("refs/a.toml"), b"title = \"A\"\n").unwrap();
+
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        drop(server);
+        let provider = toml::from_str(&format!("protocol = \"chat-completions\"\nbase_url = \"https://{address}/v1\"\nauth = \"none\"\n")).unwrap();
+        let profile = toml::from_str("provider = \"p\"\nmodel = \"m\"\n").unwrap();
+        let summarizer = Summarizer { profile: Bound::new("t", &profile, "p", &provider).unwrap(), key: None };
+        let lines = std::sync::Mutex::new(Vec::new());
+        assert_eq!(run(&dir, Some(&summarizer), &|line| lines.lock().unwrap().push(line)).unwrap(), "synced 1 file: 0 pulled, 1 pushed");
+        let lines = lines.into_inner().unwrap();
+        assert!(lines.iter().any(|line| line.contains("Connection refused") && line.contains("committing without one")), "{lines:?}");
+        assert_eq!(stdout(&dir, &["log", "-1", "--format=%B"]).unwrap().trim(), "yeda sync\n\nreferences: 1 added");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn failed_annotation_merge_leaves_no_merge_in_progress() {
         let root = std::env::temp_dir().join(format!("yeda-sync-test-{}", std::process::id()));
@@ -226,23 +308,16 @@ mod tests {
         stdout(&root, &["init", "-q", "--bare", "remote.git"]).unwrap();
         let file = format!("annotations/a/{}", annotations::FILE);
         let write = |dir: &Path, text: &str| yeda_fs::write_atomic(&dir.join(&file), text.as_bytes()).unwrap();
-        let clone = |name: &str| {
-            stdout(&root, &["clone", "-q", "remote.git", name]).unwrap();
-            let dir = root.join(name);
-            stdout(&dir, &["config", "user.email", "t@t"]).unwrap();
-            stdout(&dir, &["config", "user.name", "t"]).unwrap();
-            dir
-        };
-        let a = clone("a");
+        let a = clone(&root, "a");
         write(&a, "");
         add_all(&a).unwrap();
         stdout(&a, &["commit", "-q", "-m", "base"]).unwrap();
         stdout(&a, &["push", "-q", "-u", "origin", "HEAD"]).unwrap();
-        let b = clone("b");
+        let b = clone(&root, "b");
         write(&a, "[[annotation]]\nid = \"x\"\n");
         write(&b, "not toml [[\n");
-        assert_eq!(run(&a, &|_| {}).unwrap(), "synced 1 file: 0 pulled, 1 pushed");
-        assert!(run(&b, &|_| {}).is_err());
+        assert_eq!(run(&a, None, &|_| {}).unwrap(), "synced 1 file: 0 pulled, 1 pushed");
+        assert!(run(&b, None, &|_| {}).is_err());
         assert!(!b.join(".git/MERGE_HEAD").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
