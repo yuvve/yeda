@@ -94,6 +94,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (":setup openalex", "set the optional OpenAlex API key, testing it first"),
     (":setup web-search", "the search providers :discover uses; e edits one provider's optional key or SearXNG URL, testing it first"),
     (":setup proxy", "set the library proxies :fetch opens papers through"),
+    (":setup sync", "pick the LLM profile that writes :sync's commit message, or none"),
     (":config [library|device]", "edit yeda.toml, or this device's config.toml, in $EDITOR"),
     (":secrets", "every password, API key and OAuth token the config uses: where each is set; set, replace or remove them"),
     (":envvars", "the environment variable that sets each secret, and which ones need an alias to tell them apart"),
