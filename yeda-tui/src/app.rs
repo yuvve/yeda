@@ -2510,6 +2510,10 @@ impl App {
     fn test_and_save_setup(&mut self, section: toml::Table, setup: setup::Setup) {
         let Some(form) = &mut self.setup else { return };
         let secret = form.secret();
+        let secret = match &setup {
+            setup::Setup::Provider(_, p) if p.auth == yeda_core::llm::Auth::Oauth => secret.filter(|s| s != "signin"),
+            _ => secret,
+        };
         let read_store_only = match &setup {
             _ if secret.is_some() => None,
             setup::Setup::Searxng(_) => Some(false),
