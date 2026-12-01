@@ -385,7 +385,7 @@ FINDING PAPERS  ( :discover[!] [--like] [--llm <profile>] [what] )
   The selected one never goes along. Without either,
   :discover opens a form with the marked papers. Ctrl-A adds a paper,
   dd removes one, and Enter edits Looking for or picks a model. Ctrl-S
-  searches; ! searches without cached results. The model reads the
+  searches; Ctrl-Shift-S searches without cached results. The model reads the
   description to write queries and rank papers, so it can say: must
   have "decentralized" in the title.
 

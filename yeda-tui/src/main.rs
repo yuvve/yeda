@@ -280,9 +280,11 @@ fn main() -> Result<()> {
     let keymap = keys::Keymap::load(user.as_deref())?;
     let mut term = ratatui::init();
     execute!(std::io::stdout(), event::EnableBracketedPaste, event::EnableMouseCapture)?;
+    push_key_disambiguation();
     let picker = detect_picker();
     let mut app = App::new(dir, lib, picker, keymap);
     let res = run(&mut term, &mut app);
+    pop_key_disambiguation();
     let _ = execute!(std::io::stdout(), event::DisableBracketedPaste, event::DisableMouseCapture);
     ratatui::restore();
     res
@@ -549,11 +551,30 @@ fn editor() -> Command {
 
 /// Hands the terminal to `f`, then takes it back.
 fn suspend(term: &mut DefaultTerminal, f: impl FnOnce()) -> Result<()> {
+    pop_key_disambiguation();
     execute!(std::io::stdout(), event::DisableBracketedPaste, event::DisableMouseCapture)?;
     ratatui::restore();
     f();
     terminal::enable_raw_mode()?;
     execute!(std::io::stdout(), terminal::EnterAlternateScreen, event::EnableBracketedPaste, event::EnableMouseCapture)?;
+    push_key_disambiguation();
     term.clear()?;
     Ok(())
+}
+
+static KEYS_DISAMBIGUATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ctrl-Shift-S is only told apart from Ctrl-S by terminals that report keys with the kitty protocol.
+fn push_key_disambiguation() {
+    if terminal::supports_keyboard_enhancement().unwrap_or(false)
+        && execute!(std::io::stdout(), event::PushKeyboardEnhancementFlags(event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)).is_ok()
+    {
+        KEYS_DISAMBIGUATED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+fn pop_key_disambiguation() {
+    if KEYS_DISAMBIGUATED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        let _ = execute!(std::io::stdout(), event::PopKeyboardEnhancementFlags);
+    }
 }

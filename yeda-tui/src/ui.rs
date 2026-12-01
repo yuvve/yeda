@@ -937,7 +937,7 @@ fn draw_discover(f: &mut Frame, app: &App, main: Rect) {
     let height = (lines.len() as u16 + 2).min(main.height);
     let area = popup(main, width, height);
     let scroll = follow(selected_lines.0, selected_lines.1, area.height.saturating_sub(2) as usize);
-    let title = " Discover · Ctrl-S search · ! search without cache · Esc close ";
+    let title = " Discover · Ctrl-S search · Ctrl-Shift-S search without cache · Esc close ";
     let footer = if form.edit.is_some() {
         " Enter use · Tab complete · Esc cancel "
     } else {
