@@ -54,10 +54,10 @@ FIELDS
 
   The letters a search matched are underlined in yellow in the list, the
   library column, the table and the details column. Text found in a PDF
-  has no letters to underline: when what you typed (a text: term or a plain
-  word) occurs in a paper's PDF text, even if the paper matched in other
-  ways too, a cyan ¶ shows before its title and its details say "matched
-  in the PDF text".
+  has no letters to underline: when a text: term finds its words in a
+  paper's PDF text, even if the paper matched in other ways too, a cyan ¶
+  shows before its title and its details say "matched in the PDF text".
+  Plain words never search PDF text, so they never show it.
 
 FILTER  ( f )
 

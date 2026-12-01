@@ -284,7 +284,7 @@ impl Searcher {
         merged
     }
 
-    /// Whether the PDF text of `r` contains something the query asks for: a `text:` term, or a plain word (alternatives and negated terms aside). The paper may match for other reasons too.
+    /// Whether a `text:` term of the query found its words in the PDF text of `r`; the paper may match for other reasons too. Plain words never search the PDF text.
     pub fn text_matched(&self, q: &Query, r: &Ref) -> bool {
         let text = self.texts.get(&r.key).map_or("", String::as_str);
         let found = |value: &str| !value.starts_with('!') && value.split('|').any(|alt| {
@@ -292,7 +292,6 @@ impl Searcher {
             !alt.is_empty() && text.contains(&alt)
         });
         q.fields.iter().any(|(name, value)| name == "text" && found(value))
-            || words(&q.free).iter().any(|w| found(w.trim_matches(['\'', '"', '^', '$'])))
     }
 
     pub fn fuzzy(&mut self, needle: &str, hay: &str) -> bool {
@@ -458,8 +457,8 @@ mod tests {
         assert!(!s.text_matched(&parse("text:!swarm"), &r));
         assert!(!s.text_matched(&parse("text:dogs"), &r));
         assert!(!s.text_matched(&parse("cats"), &r));
-        assert!(s.text_matched(&parse("cats SWARM"), &r));
-        assert!(!s.text_matched(&parse("!swarm"), &r));
+        assert!(s.text_matched(&parse("cats text:SWARM"), &r));
+        assert!(!s.text_matched(&parse("swarm"), &r));
     }
 
     #[test]

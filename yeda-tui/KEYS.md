@@ -187,7 +187,7 @@ browse or edit in forms and pickers
 | `:log` | every typed command, status message and failure, with times, in $EDITOR |
 | `:q` | quit |
 | `:<action>` | any action above, such as :annotations |
-| `¶` | before a title in the list: the PDF text contains what the search asks for |
+| `¶` | before a title in the list: a text: term found its words in the paper's PDF text |
 | `mouse` | a click selects and focuses; the wheel moves the selection, or scrolls the graph |
 | `narrow` | below 120 columns the right column is hidden, below 80 the library column too |
 | `--name value` | an option, anywhere in a command (also --name=value; put a value with spaces in "double quotes"); -- ends options, so the rest is text |
