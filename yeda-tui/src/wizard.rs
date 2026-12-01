@@ -1,12 +1,16 @@
+use crate::field::{Done, Edit, Kind, Opt};
+use crate::nav::{self, Nav};
+use crate::ui::{draw_options, editing_spans};
 use anyhow::Result;
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Flex, Layout};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Color, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use std::path::PathBuf;
 use yeda_core::library::Dav;
+use yeda_core::search::Searcher;
 
 /// Where the PDFs go; `Nowhere` keeps imported ones in Zotero's storage, or sets no location yet.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -50,13 +54,13 @@ enum F {
 const FIELDS: [(F, &str, &str); 9] = [
     (F::Zotero, "Zotero", "Zotero's data folder, the one holding zotero.sqlite; Zotero is only read"),
     (F::Library, "Library", "the new library's folder: created if missing; an existing yeda library gets what it lacks"),
-    (F::Dest, "PDFs", "←/→ picks. Missing local files come from Zotero's WebDAV; linked files are copied too"),
+    (F::Dest, "PDFs", "Missing local files come from Zotero's WebDAV; linked files are copied too"),
     (F::Folder, "Folder", "where the PDFs are copied to, as <citekey>/<file>; created if missing"),
     (F::Url, "WebDAV URL", "the folder PDFs go in, e.g. https://dav.example.com/yeda/; created if missing"),
     (F::User, "User", ""),
     (F::Password, "Password", "kept in the secret store"),
     (F::Name, "Location", "the name references use for where their PDF is"),
-    (F::Default, "Default", "←/→: open this library when yeda is given no folder (library = in config.toml)"),
+    (F::Default, "Default", "open this library when yeda is given no folder (library = in config.toml)"),
 ];
 
 struct Form {
@@ -67,9 +71,22 @@ struct Form {
     make_default: bool,
     sel: usize,
     error: String,
+    edit: Option<Edit>,
+    pending_d: bool,
+    searcher: Searcher,
 }
 
 impl Form {
+    fn new(import: bool, library: &str) -> Self {
+        let mut values = vec![String::new(); FIELDS.len()];
+        values[F::Zotero as usize] = "~/Zotero".into();
+        values[F::Library as usize] = library.into();
+        values[F::Folder as usize] = default_folder(Dest::Folder).into();
+        values[F::Name as usize] = default_name(Dest::Folder).into();
+        let sel = if import { F::Zotero } else { F::Library } as usize;
+        Self { import, values, dest: 0, make_default: true, sel, error: String::new(), edit: None, pending_d: false, searcher: Searcher::new() }
+    }
+
     fn get(&self, f: F) -> &str {
         self.values[f as usize].trim()
     }
@@ -94,36 +111,93 @@ impl Form {
     fn hint(&self) -> &'static str {
         match (FIELDS[self.sel].0, self.import) {
             (F::Library, false) => "the new library's folder: created if missing",
-            (F::Dest, false) => "←/→ picks where PDFs you add or fetch are kept; more locations can be added later",
+            (F::Dest, false) => "where PDFs you add or fetch are kept; more locations can be added later",
             (F::Folder, false) if self.dests()[self.dest].0 == Dest::Dropbox => "inside yeda's Dropbox app folder, as <citekey>/<file>; empty is its root",
             (F::Folder, false) => "where PDFs are kept, as <citekey>/<file>; created if missing",
             _ => FIELDS[self.sel].2,
         }
     }
 
-    fn step(&mut self, by: isize) {
+    fn step(&mut self, nav: &Nav, page: usize) {
         let vis = self.visible();
-        let at = vis.iter().position(|&i| i == self.sel).unwrap_or(0) as isize;
-        self.sel = vis[(at + by).rem_euclid(vis.len() as isize) as usize];
+        let at = vis.iter().position(|&i| i == self.sel).unwrap_or(0);
+        self.sel = vis[nav::step(at, vis.len(), nav, page)];
     }
 
-    fn choose(&mut self, by: isize) {
-        match FIELDS[self.sel].0 {
+    fn set_dest(&mut self, i: usize) {
+        let before = self.dests()[self.dest].0;
+        self.dest = i;
+        let after = self.dests()[i].0;
+        let name = &mut self.values[F::Name as usize];
+        if *name == default_name(before) {
+            *name = default_name(after).into();
+        }
+        let folder = &mut self.values[F::Folder as usize];
+        if *folder == default_folder(before) {
+            *folder = default_folder(after).into();
+        }
+    }
+
+    fn open_field(&mut self, at_start: bool) {
+        self.edit = Some(match FIELDS[self.sel].0 {
             F::Dest => {
-                let before = self.dests()[self.dest].0;
-                self.dest = (self.dest as isize + by).rem_euclid(4) as usize;
-                let after = self.dests()[self.dest].0;
-                let name = &mut self.values[F::Name as usize];
-                if *name == default_name(before) {
-                    *name = default_name(after).into();
-                }
-                let folder = &mut self.values[F::Folder as usize];
-                if *folder == default_folder(before) {
-                    *folder = default_folder(after).into();
-                }
+                let options = self.dests().iter().enumerate().map(|(i, (_, label))| Opt {
+                    label: (*label).into(), value: i.to_string(),
+                }).collect();
+                Edit::new(&self.dest.to_string(), Kind::Pick, options, at_start)
             }
-            F::Default => self.make_default = !self.make_default,
+            F::Default => {
+                let options = ["yes", "no"].into_iter().map(|s| Opt { label: s.into(), value: s.into() }).collect();
+                Edit::new(if self.make_default { "yes" } else { "no" }, Kind::Pick, options, at_start)
+            }
+            _ => Edit::new(&self.values[self.sel], Kind::Text, Vec::new(), at_start),
+        });
+    }
+
+    fn key(&mut self, k: KeyEvent, page: usize) -> Outcome {
+        self.error.clear();
+        if k.code == KeyCode::Char('c') && k.modifiers.contains(KeyModifiers::CONTROL) {
+            return Outcome::Close;
+        }
+        if let Some(edit) = &mut self.edit {
+            let done = edit.key(k, &mut self.searcher);
+            let save = matches!(&done, Done::Save(_));
+            match done {
+                Done::Commit(value) | Done::Save(value) => {
+                    match FIELDS[self.sel].0 {
+                        F::Dest => self.set_dest(value.parse().expect("destination option has an index")),
+                        F::Default => self.make_default = value == "yes",
+                        _ => self.values[self.sel] = value,
+                    }
+                    self.edit = None;
+                    if save { return Outcome::Save; }
+                }
+                Done::Cancel => self.edit = None,
+                Done::Stay => {}
+            }
+            return Outcome::Stay;
+        }
+        let nav = nav::nav(&k, &mut self.pending_d);
+        match nav {
+            Nav::Close => return Outcome::Close,
+            Nav::Save => return Outcome::Save,
+            Nav::Open { at_start } => self.open_field(at_start),
+            Nav::Delete if !matches!(FIELDS[self.sel].0, F::Dest | F::Default) => self.values[self.sel].clear(),
+            Nav::Down | Nav::Up | Nav::HalfDown | Nav::HalfUp | Nav::First | Nav::Last => self.step(&nav, page),
             _ => {}
+        }
+        Outcome::Stay
+    }
+
+    fn paste(&mut self, text: &str) {
+        self.pending_d = false;
+        if matches!(FIELDS[self.sel].0, F::Dest | F::Default) { return; }
+        if self.edit.is_none() { self.open_field(false); }
+        if let Some(edit) = &mut self.edit {
+            for c in text.trim_end().replace("\r\n", "\n").chars() {
+                let c = if matches!(c, '\r' | '\n') { ' ' } else { c };
+                edit.key(KeyEvent::from(KeyCode::Char(c)), &mut self.searcher);
+            }
         }
     }
 
@@ -165,6 +239,8 @@ impl Form {
     }
 }
 
+enum Outcome { Stay, Close, Save }
+
 fn default_name(dest: Dest) -> &'static str {
     match dest {
         Dest::Webdav => "dav",
@@ -191,65 +267,50 @@ pub fn expand(path: &str) -> PathBuf {
 
 /// Asks for everything `yeda import` (or with `import` off, `yeda init`) needs; `None` when quit with Esc.
 pub fn run(term: &mut DefaultTerminal, import: bool, library: &str) -> Result<Option<Answers>> {
-    let mut values = vec![String::new(); FIELDS.len()];
-    values[F::Zotero as usize] = "~/Zotero".into();
-    values[F::Library as usize] = library.into();
-    values[F::Folder as usize] = "~/yeda-pdfs".into();
-    values[F::Name as usize] = default_name(Dest::Folder).into();
-    let sel = if import { F::Zotero } else { F::Library } as usize;
-    let mut form = Form { import, values, dest: 0, make_default: true, sel, error: String::new() };
+    let mut form = Form::new(import, library);
     loop {
-        term.draw(|f| draw(f, &form))?;
-        let text = match event::read()? {
-            Event::Key(k) if k.kind != KeyEventKind::Release => {
-                let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-                form.error.clear();
-                match k.code {
-                    KeyCode::Esc => return Ok(None),
-                    KeyCode::Char('c') if ctrl => return Ok(None),
-                    KeyCode::Down | KeyCode::Tab => form.step(1),
-                    KeyCode::Up | KeyCode::BackTab => form.step(-1),
-                    KeyCode::Right => form.choose(1),
-                    KeyCode::Left => form.choose(-1),
-                    KeyCode::Char('u') if ctrl => form.values[form.sel].clear(),
-                    KeyCode::Backspace => drop(form.values[form.sel].pop()),
-                    KeyCode::Char(c) if !ctrl => {
-                        form.values[form.sel].push(c);
+        let page = term.draw(|f| draw(f, &form))?.area.height.saturating_sub(2) as usize;
+        match event::read()? {
+            Event::Key(k) if k.kind != KeyEventKind::Release => match form.key(k, page) {
+                Outcome::Close => return Ok(None),
+                Outcome::Save => {
+                    form.error = "checking…".into();
+                    term.draw(|f| draw(f, &form))?;
+                    match form.answers() {
+                        Ok(a) => return Ok(Some(a)),
+                        Err(e) => form.error = e,
                     }
-                    KeyCode::Enter => {
-                        form.error = "checking…".into();
-                        term.draw(|f| draw(f, &form))?;
-                        match form.answers() {
-                            Ok(a) => return Ok(Some(a)),
-                            Err(e) => form.error = e,
-                        }
-                    }
-                    _ => {}
                 }
-                continue;
-            }
-            Event::Paste(text) => text,
-            _ => continue,
-        };
-        if !matches!(FIELDS[form.sel].0, F::Dest | F::Default) {
-            form.values[form.sel].push_str(text.trim());
+                Outcome::Stay => {}
+            },
+            Event::Paste(text) => form.paste(&text),
+            _ => {}
         }
     }
 }
 
 fn draw(f: &mut ratatui::Frame, form: &Form) {
     let mut lines = vec![Line::raw("")];
+    let mut edit_row = None;
     for i in form.visible() {
         let (field, label, _) = FIELDS[i];
-        let value = match field {
-            F::Dest => format!("‹ {} ›", form.dests()[form.dest].1),
-            F::Default => format!("‹ {} ›", if form.make_default { "yes" } else { "no" }),
-            F::Password => "•".repeat(form.values[i].chars().count()),
-            _ => form.values[i].clone(),
-        };
-        let cursor = if i == form.sel && !matches!(field, F::Dest | F::Default) { "▏" } else { "" };
-        let line = Line::from(vec![Span::raw(format!("{label:>11}  ")).bold(), Span::raw(format!("{value}{cursor}"))]);
-        lines.push(if i == form.sel { line.reversed() } else { line });
+        let edit = form.edit.as_ref().filter(|_| i == form.sel);
+        let mut spans = vec![Span::raw(format!("{label:>11}  ")).bold()];
+        if let Some(edit) = edit {
+            edit_row = Some(lines.len());
+            spans.extend(editing_spans(edit, field == F::Password));
+        } else {
+            let value = match field {
+                F::Dest => form.dests()[form.dest].1.into(),
+                F::Default => if form.make_default { "yes" } else { "no" }.into(),
+                F::Password => "•".repeat(form.values[i].chars().count()),
+                _ => form.values[i].clone(),
+            };
+            spans.push(Span::raw(value));
+            if matches!(field, F::Dest | F::Default) { spans.push(Span::raw(" ▾").dim()); }
+        }
+        let line = Line::from(spans);
+        lines.push(if i == form.sel && edit.is_none() { line.reversed() } else { line });
     }
     lines.push(Line::raw(""));
     lines.push(Line::raw(format!("{:>11}  {}", "", form.hint())).dim());
@@ -261,8 +322,16 @@ fn draw(f: &mut ratatui::Frame, form: &Form) {
     let [area] = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center).areas(f.area());
     let [area] = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center).areas(area);
     f.render_widget(Clear, area);
-    let title = if form.import { " Import from Zotero · Tab/↓ next · Enter start · Esc quit " } else { " New library · Tab/↓ next · Enter create · Esc quit " };
+    let title = if form.import { " Import from Zotero · Enter edit · Ctrl-S start · Esc quit " } else { " New library · Enter edit · Ctrl-S create · Esc quit " };
     f.render_widget(Paragraph::new(lines).block(Block::bordered().title(title).border_style(Color::Cyan)), area);
+    if let (Some(row), Some(edit)) = (edit_row, &form.edit) {
+        let y = area.y.saturating_add(1 + row as u16);
+        let x = area.x.saturating_add(14);
+        if y < area.bottom().saturating_sub(1) {
+            let limit = f.area();
+            draw_options(f, edit, Rect::new(x, y, area.right().saturating_sub(x + 1), 1), limit);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -270,19 +339,22 @@ mod tests {
     use super::*;
 
     fn form() -> Form {
-        let mut values = vec![String::new(); FIELDS.len()];
-        values[F::Library as usize] = std::env::temp_dir().join(format!("yeda-wizard-{}", std::process::id())).to_string_lossy().into();
-        values[F::Folder as usize] = default_folder(Dest::Folder).into();
-        values[F::Name as usize] = default_name(Dest::Folder).into();
-        Form { import: false, values, dest: 0, make_default: true, sel: F::Dest as usize, error: String::new() }
+        let library = std::env::temp_dir().join(format!("yeda-wizard-{}", std::process::id()));
+        Form::new(false, &library.to_string_lossy())
     }
 
     #[test]
     fn choosing_dropbox_takes_the_paths_back_to_its_app_folder() {
         let mut f = form();
-        f.choose(1);
+        f.key(KeyCode::Down.into(), 10);
+        let next_dest = |f: &mut Form| {
+            for key in [KeyCode::Enter, KeyCode::Down, KeyCode::Enter] {
+                assert!(matches!(f.key(KeyEvent::from(key), 10), Outcome::Stay));
+            }
+        };
+        next_dest(&mut f);
         assert_eq!(f.dests()[f.dest].0, Dest::Webdav);
-        f.choose(1);
+        next_dest(&mut f);
         assert_eq!(f.dests()[f.dest].0, Dest::Dropbox);
         assert_eq!((f.get(F::Name), f.get(F::Folder)), ("dropbox", "pdfs"));
         // The Dropbox folder is checked for escapes, not for a `~/` path.
@@ -290,7 +362,18 @@ mod tests {
         assert!(f.answers().is_err());
         f.values[F::Folder as usize] = String::new();
         assert!(f.answers().unwrap().folder.as_os_str().is_empty());
-        f.choose(1);
+        next_dest(&mut f);
         assert_eq!(f.dests()[f.dest].0, Dest::Nowhere);
+    }
+
+    #[test]
+    fn paste_edits_at_the_cursor_without_committing() {
+        let mut f = form();
+        f.sel = F::Name as usize;
+        f.key(KeyCode::Char('i').into(), 10);
+        f.paste("work-");
+        assert_eq!(f.get(F::Name), "pdfs");
+        f.key(KeyCode::Enter.into(), 10);
+        assert_eq!(f.get(F::Name), "work-pdfs");
     }
 }
