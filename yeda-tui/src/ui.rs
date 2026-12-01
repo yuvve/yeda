@@ -713,7 +713,7 @@ fn draw_found(f: &mut Frame, app: &App, main: Rect) {
                 .map(|(n, line)| if n == 0 { Line::from(vec![marked.clone(), Span::raw(format!("{prefix}{line}"))]) } else { Line::raw(format!("{:indent$}{line}", "")) })
                 .collect();
             lines.extend(wrapped(&c.found.why, inner_width.saturating_sub(9).max(10)).into_iter().map(|line| Line::raw(format!("         {line}")).dim()));
-            ListItem::new(lines)
+            ListItem::new(lines).style(stripe(app.stripe, i))
         })
         .collect();
     let marked = match app.found_marked.len() {
