@@ -557,6 +557,8 @@ pub struct App {
     pub side_query: String,
     pub side_visible: Vec<usize>,
     pub side_sel: usize,
+    /// The `side_visible` position each row of the library column's last frame stands for; gaps stand for the item above.
+    pub side_row_item: Vec<usize>,
     pub visible: Vec<usize>,
     pub sel: usize,
     pub page: usize,
@@ -729,6 +731,7 @@ impl App {
             input: String::new(),
             pane: Pane::List,
             side_sel: 0,
+            side_row_item: Vec::new(),
             visible: Vec::new(),
             sel: 0,
             page: 10,
@@ -4928,7 +4931,9 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.pane = pane;
                 if let Some(offset) = offset {
-                    self.move_to(offset + (m.row - area.y) as usize);
+                    let row = offset + (m.row - area.y) as usize;
+                    let at = if pane == Pane::Sidebar { self.side_row_item.get(row).copied().unwrap_or(self.side_visible.len() - 1) } else { row };
+                    self.move_to(at);
                 }
             }
             MouseEventKind::ScrollDown => {
