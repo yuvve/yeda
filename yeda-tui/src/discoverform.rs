@@ -170,9 +170,8 @@ impl DiscoverForm {
         let nav = nav::nav(&k, &mut self.pending_d);
         match nav {
             Nav::Close => return Outcome::Close,
-            Nav::Save if k.modifiers.contains(KeyModifiers::SHIFT) => return Outcome::Search { fresh: true },
             Nav::Save => return Outcome::Search { fresh: false },
-            Nav::Other if k.modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::SHIFT) && k.code == KeyCode::Char('S') => {
+            Nav::Other if k.code == KeyCode::Char('!') && !k.modifiers.contains(KeyModifiers::CONTROL) => {
                 return Outcome::Search { fresh: true };
             }
             Nav::Open { at_start } => self.open_field(lib, at_start),
