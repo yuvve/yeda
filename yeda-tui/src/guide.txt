@@ -189,8 +189,10 @@ FETCHING PDFS  ( :fetch [location] )
     [fulltext.proxy]
     home = "https://proxy.example.edu/login?url={url}"   # {url}: the paper's address
 
-  :setup proxy lists the proxies, to add (a preset, or custom with a name of
-  your own), edit a custom one or delete.
+  :setup proxy lists the proxies. Ctrl-A adds one: pick a preset in the first
+  field, or custom and give it a name and URL of your own. Enter edits a
+  custom proxy (a preset's name and URL are fixed), dd then y deletes one, and
+  / filters the list. Ctrl-S saves the form.
 
 THE COMMAND LINE  ( : )
 
