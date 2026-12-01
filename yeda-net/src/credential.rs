@@ -39,7 +39,7 @@ impl Credential for Key {
     }
 
     fn refresh(&self, _: &str) -> Result<String> {
-        bail!("an API key cannot be renewed; store a new one with :setup provider")
+        bail!("an API key cannot be renewed; store a new one with :setup llm providers")
     }
 }
 

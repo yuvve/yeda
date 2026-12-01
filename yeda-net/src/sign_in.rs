@@ -112,7 +112,7 @@ impl SignIn {
 /// rotate the refresh token, which the result keeps.
 pub fn refresh(preset: &Preset, cred: &OauthCredential) -> Result<OauthCredential> {
     let Some(refresh) = &cred.refresh_token else {
-        bail!("the access token has expired; open its provider in :setup provider and press Enter to sign in again");
+        bail!("the access token has expired; open its provider in :setup llm providers and press Enter to sign in again");
     };
     let mut form = vec![
         ("grant_type", "refresh_token".to_string()),

@@ -18,7 +18,7 @@ use yeda_core::Effect;
 use yeda_core::annotations::{self, Annotation};
 use yeda_core::ids;
 use yeda_core::browse::{self, Filter, Sort, SortField};
-use yeda_core::library::{self, Library, Pdf, Ref, config_section};
+use yeda_core::library::{self, Library, LlmFeature, Pdf, Ref, config_section};
 use yeda_core::graph::{self, Graph};
 use yeda_core::search::{self, FILTER_FIELDS, Searcher};
 use crate::cluster::ClusterView;
@@ -634,9 +634,10 @@ pub struct App {
     pub found: Vec<Candidate>,
     pub found_sel: usize,
     pub found_marked: BTreeSet<usize>,
-    /// The `:setup` list's rows, from `setup::overview`; empty when it is closed.
-    pub setup_menu: Vec<[String; 3]>,
+    /// The current `:setup` page; empty outside a setup session.
+    pub setup_menu: Vec<setup::MenuRow>,
     pub setup_menu_sel: usize,
+    pub setup_menu_llm: bool,
     /// The list of existing providers, LLM profiles, storage locations or tables, while it is open or its form is.
     pub setup_picker: Option<SetupPicker>,
     /// The `:setup web-search` popup, staged until saved.
@@ -792,6 +793,7 @@ impl App {
             found_marked: BTreeSet::new(),
             setup_menu: Vec::new(),
             setup_menu_sel: 0,
+            setup_menu_llm: false,
             setup_picker: None,
             web_search: None,
             setup_from_web_search: false,
@@ -1962,7 +1964,7 @@ impl App {
                 Err(e) => self.status = format!("{e:#}"),
             },
             Ok((_, setup::Setup::Provider(name, _))) if self.lib.providers.contains_key(&name) && form.origin.as_ref().map(|(old, _)| old.as_str()) != Some(name.as_str()) => {
-                self.status = format!("a provider named '{name}' exists already; pick it in :setup provider to edit it");
+                self.status = format!("a provider named '{name}' exists already; pick it in :setup llm providers to edit it");
             }
             Ok((section, setup::Setup::Provider(name, p))) if form.origin.is_some() && form.secret().is_none() && p.auth == yeda_core::llm::Auth::ApiKey => self.keep_provider_key(section, name, p, false),
             Ok((section, setup)) => self.test_and_save_setup(section, setup),
@@ -2131,12 +2133,13 @@ impl App {
         self.reload();
         self.web_search = None;
         self.setup_menu.clear();
+        self.setup_menu_llm = false;
         self.mode = Mode::Normal;
         self.status = "saved [web_search] to yeda.toml".into();
     }
 
     fn open_setup_menu(&mut self) {
-        self.setup_menu = setup::overview();
+        self.setup_menu = if self.setup_menu_llm { setup::llm_menu(&self.lib) } else { setup::overview() };
         self.setup_menu_sel = self.setup_menu_sel.min(self.setup_menu.len() - 1);
         self.mode = Mode::SetupMenu;
     }
@@ -2146,17 +2149,30 @@ impl App {
         match nav {
             Nav::Open { .. } => {
                 let Some(row) = self.setup_menu.get(self.setup_menu_sel) else { return };
-                let command = row[2].clone();
-                self.submit(Prompt::Command, &command);
-                if !matches!(self.mode, Mode::Setup | Mode::SetupPick | Mode::WebSearch) {
+                if let Some(reason) = row.blocked {
+                    self.status = reason.into();
+                    return;
+                }
+                let llm_before = self.setup_menu_llm;
+                self.submit(Prompt::Command, row.command);
+                let opened = matches!(self.mode, Mode::Setup | Mode::SetupPick | Mode::WebSearch)
+                    || (self.mode == Mode::SetupMenu && self.setup_menu_llm != llm_before);
+                if !opened {
                     self.setup_menu.clear();
+                    self.setup_menu_llm = false;
                     if self.mode == Mode::SetupMenu {
                         self.mode = Mode::Normal;
                     }
                 }
             }
+            Nav::Close if self.setup_menu_llm => {
+                self.setup_menu_llm = false;
+                self.open_setup_menu();
+                self.setup_menu_sel = self.setup_menu.iter().position(|row| row.command == "setup llm").unwrap();
+            }
             Nav::Close => {
                 self.setup_menu.clear();
+                self.setup_menu_llm = false;
                 self.mode = Mode::Normal;
             }
             _ => self.setup_menu_sel = nav::step(self.setup_menu_sel, self.setup_menu.len(), &nav, self.page),
@@ -2249,7 +2265,7 @@ impl App {
                 picker.typing = true;
                 self.cursor_back = 0;
             }
-            Nav::Other if !ctrl && k.code == KeyCode::Char('*') => self.make_default(),
+            Nav::Other if !ctrl && k.code == KeyCode::Char('*') && picker.kind == setup::Kind::Storage => self.make_default(),
             Nav::Delete => {
                 let Some(option) = picker.options.get(picker.sel) else { return };
                 self.status = format!("Delete {} '{}'? y/n", setup::kind_name(picker.kind), option.name);
@@ -2301,22 +2317,15 @@ impl App {
         }
     }
 
-    /// Makes the highlighted LLM profile `default_llm`, or the highlighted storage location `[fulltext] location`.
+    /// Makes the highlighted storage location `[fulltext] location`.
     fn make_default(&mut self) {
         let Some(picker) = &self.setup_picker else { return };
         let Some(option) = picker.options.get(picker.sel) else { return };
         let name = option.name.clone();
-        let result = match picker.kind {
-            setup::Kind::Llm => self.lib.update_config(|t| {
-                t.insert("default_llm".into(), name.clone().into());
-                Ok(())
-            }),
-            setup::Kind::Storage => self.lib.update_config(|t| {
-                config_section(t, "fulltext")?.insert("location".into(), name.clone().into());
-                Ok(())
-            }),
-            _ => return,
-        };
+        let result = self.lib.update_config(|t| {
+            config_section(t, "fulltext")?.insert("location".into(), name.clone().into());
+            Ok(())
+        });
         self.after_config_change(result);
         self.refresh_setup_picker();
         self.status = format!("{name} is the default");
@@ -2618,7 +2627,7 @@ impl App {
             setup::Kind::Llm => vec!["llm", &name],
             setup::Kind::Table => vec!["tables", &name],
             setup::Kind::Proxy => vec!["fulltext"],
-            setup::Kind::Sync => vec!["sync"],
+            setup::Kind::LlmDefaults => vec!["llm_defaults"],
             _ => vec!["locations", &name],
         };
         let omitted_when_empty = form.rewritten();
@@ -3193,19 +3202,42 @@ impl App {
                     self.input.clear();
                     self.open_history();
                 }
-                ("setup", rest) if rest.trim().is_empty() => self.open_setup_menu(),
                 ("setup", rest) => {
-                    let kind = match rest.trim() {
-                        "web-search" => return self.open_web_search(),
-                        "provider" => setup::Kind::Provider,
-                        "llm" => setup::Kind::Llm,
-                        "storage" => setup::Kind::Storage,
-                        "table" => setup::Kind::Table,
-                        "openalex" => setup::Kind::Openalex,
-                        "proxy" => setup::Kind::Proxy,
-                        "sync" => setup::Kind::Sync,
+                    let mut words = rest.split_whitespace();
+                    let kind = match (words.next(), words.next(), words.next()) {
+                        (None, None, None) => {
+                            self.setup_menu_llm = false;
+                            self.open_setup_menu();
+                            return;
+                        }
+                        (Some("llm"), None, None) => {
+                            self.setup_menu_llm = true;
+                            self.setup_menu_sel = 0;
+                            self.open_setup_menu();
+                            return;
+                        }
+                        (Some("llm"), Some("providers"), None) => setup::Kind::Provider,
+                        (Some("llm"), Some("profiles"), None) => {
+                            if self.lib.providers.is_empty() {
+                                self.status = "set up a provider first: :setup llm providers".into();
+                                return;
+                            }
+                            setup::Kind::Llm
+                        }
+                        (Some("llm"), Some("defaults"), None) => {
+                            if self.lib.llm.is_empty() {
+                                self.status = "set up a profile first: :setup llm profiles".into();
+                                return;
+                            }
+                            setup::Kind::LlmDefaults
+                        }
+                        (Some("web-search"), None, None) => return self.open_web_search(),
+                        (Some("storage"), None, None) => setup::Kind::Storage,
+                        (Some("table"), None, None) => setup::Kind::Table,
+                        (Some("openalex"), None, None) => setup::Kind::Openalex,
+                        (Some("proxy"), None, None) => setup::Kind::Proxy,
                         _ => {
-                            self.status = "usage: :setup [provider|llm|storage|table|openalex|web-search|proxy|sync]".into();
+                            self.status = "usage: :setup [llm [providers|profiles|defaults]|storage|table|openalex|web-search|proxy]".into();
                             return;
                         }
                     };
@@ -3369,7 +3401,7 @@ impl App {
         let account = yeda_secrets::provider_account(&b.provider, b.url());
         let got = if b.needs_key() {
             let what = match b.auth() {
-                yeda_core::llm::Auth::Oauth => "sign-in credentials (sign in with :setup provider)",
+                yeda_core::llm::Auth::Oauth => "sign-in credentials (sign in with :setup llm providers)",
                 _ => "API key",
             };
             let prompt = format!("{what} for provider '{}', used by {}, sent to {}", b.provider, b.profile, b.url());
@@ -3472,12 +3504,12 @@ impl App {
         }
     }
 
-    /// Asks the LLM profile `llm`, else the default one, for papers from what is given.
+    /// Asks the Discover profile for papers from what is given.
     fn start_discover(&mut self, llm: Option<&str>, prompt: String, from: Vec<Ref>, retry: Retry, fresh: bool) -> anyhow::Result<()> {
         if self.discover_job.is_some() {
             anyhow::bail!("already searching");
         }
-        let (name, profile) = self.lib.llm_profile(llm)?;
+        let (name, profile) = self.lib.llm_profile(LlmFeature::Discover, llm)?;
         let Some(key) = self.llm_key(&profile, retry) else { return Ok(()) };
         let (openalex, settings) = self.web_search_setup();
         // The server is named, since a shared yeda.toml decides where the text goes.
@@ -3516,7 +3548,7 @@ impl App {
             (r.clone(), path)
         }).collect();
         let llm = opts.get("llm").and_then(|v| v.last()).copied();
-        let (name, profile) = self.lib.llm_profile(llm)?;
+        let (name, profile) = self.lib.llm_profile(LlmFeature::Critic, llm)?;
         let Some(credential) = self.llm_key(&profile, Retry::Command(command.into())) else { return Ok(()) };
         let (openalex_key, settings) = self.web_search_setup();
         let search = crate::discover::Input {
@@ -3576,7 +3608,7 @@ impl App {
             self.mode = Mode::Git;
             return;
         }
-        let profile = self.lib.sync.llm.as_deref().map(|name| self.lib.llm_profile(Some(name)));
+        let profile = self.lib.sync_profile();
         let (summarizer, problem) = match profile {
             None => (None, None),
             Some(Err(e)) => (None, Some(format!("summary: {e:#}; committing without one"))),
@@ -3717,7 +3749,7 @@ impl App {
         let (opts, request) = options(args, &["llm"], &[])?;
         anyhow::ensure!(!request.trim().is_empty(), "usage: :do [--llm <profile>] <request>");
         anyhow::ensure!(self.assist_job.is_none() && self.plan.is_none() && self.plan_queue.is_empty(), "a plan is already pending or running");
-        let (name, profile) = self.lib.llm_profile(opts.get("llm").and_then(|v| v.last()).copied())?;
+        let (name, profile) = self.lib.llm_profile(LlmFeature::Do, opts.get("llm").and_then(|v| v.last()).copied())?;
         let Some(key) = self.llm_key(&profile, Retry::Command(command.into())) else { return Ok(()) };
         let marked = !self.marked.is_empty();
         let targets: Vec<&Ref> = self.targets().into_iter().map(|i| &self.lib.refs[i]).collect();
@@ -3897,7 +3929,7 @@ impl App {
         if words.next().is_some() {
             anyhow::bail!("usage: :summarize[!] [table] [--llm <profile>]");
         }
-        let (profile_name, profile) = self.lib.llm_profile(llm)?;
+        let (profile_name, profile) = self.lib.llm_profile(LlmFeature::Summarize, llm)?;
         let table = self.lib.tables[&table_name].clone();
         let targets = self.targets();
         if targets.is_empty() {
@@ -5625,8 +5657,8 @@ mod tests {
             [llm.test]
             provider = "p"
             model = "m"
-            [sync]
-            llm = "test"
+            [llm_defaults]
+            sync = "test"
         "#), None, [], None).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let pending = super::PendingSecret {
@@ -5774,7 +5806,7 @@ mod tests {
     fn web_search_escape_returns_to_the_setup_menu_selection() {
         let mut app = plain_app();
         app.submit(super::Prompt::Command, "setup");
-        let row = app.setup_menu.iter().position(|row| row[2] == "setup web-search").unwrap();
+        let row = app.setup_menu.iter().position(|row| row.command == "setup web-search").unwrap();
         app.setup_menu_sel = row;
         app.on_key_in_mode(KeyCode::Enter.into());
         assert!(matches!(app.mode, super::Mode::WebSearch));
@@ -6092,11 +6124,46 @@ mod tests {
     }
 
     #[test]
+    fn the_llm_menu_greys_out_what_needs_a_provider_or_profile() {
+        use super::{Mode, Prompt};
+
+        let mut app = plain_app();
+        app.submit(Prompt::Command, "setup");
+        let llm = app.setup_menu.iter().position(|row| row.command == "setup llm").unwrap();
+        app.setup_menu_sel = llm;
+        app.on_key_in_mode(KeyCode::Enter.into());
+        assert!(app.mode == Mode::SetupMenu && app.setup_menu_llm);
+
+        app.setup_menu_sel = 1;
+        app.on_key_in_mode(KeyCode::Enter.into());
+        assert!(app.mode == Mode::SetupMenu);
+        assert_eq!(app.status, "set up a provider first");
+        app.submit(Prompt::Command, "setup llm defaults");
+        assert_eq!(app.status, "set up a profile first: :setup llm profiles");
+
+        app.lib = yeda_core::library::Library::parse(Some("[providers.p]\npreset = \"anthropic\"\n"), None, [], None).unwrap();
+        app.submit(Prompt::Command, "setup llm");
+        assert!(app.setup_menu[1].blocked.is_none());
+        assert_eq!(app.setup_menu[2].blocked, Some("set up a profile first"));
+        app.setup_menu_sel = 1;
+        app.on_key_in_mode(KeyCode::Enter.into());
+        assert!(app.mode == Mode::SetupPick);
+
+        app.on_key_in_mode(KeyCode::Esc.into());
+        assert!(app.mode == Mode::SetupMenu && app.setup_menu_llm);
+        app.on_key_in_mode(KeyCode::Esc.into());
+        assert!(app.mode == Mode::SetupMenu && !app.setup_menu_llm);
+        assert_eq!(app.setup_menu_sel, llm);
+        app.on_key_in_mode(KeyCode::Esc.into());
+        assert!(app.mode == Mode::Normal);
+    }
+
+    #[test]
     fn the_setup_picker_lists_entries_and_ctrl_a_opens_a_blank_form() {
         use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
-        let lib = yeda_core::library::Library::parse(Some("default_llm = \"a\"\n[providers.p]\nprotocol = \"chat-completions\"\nbase_url = \"https://x.example\"\nauth = \"none\"\n[llm.a]\nprovider = \"p\"\nmodel = \"m\"\n"), None, [], None).unwrap();
+        let lib = yeda_core::library::Library::parse(Some("[llm_defaults]\ndefault = \"a\"\n[providers.p]\nprotocol = \"chat-completions\"\nbase_url = \"https://x.example\"\nauth = \"none\"\n[llm.a]\nprovider = \"p\"\nmodel = \"m\"\n"), None, [], None).unwrap();
         let mut app = super::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
-        app.submit(super::Prompt::Command, "setup llm");
+        app.submit(super::Prompt::Command, "setup llm profiles");
         assert!(app.mode == super::Mode::SetupPick);
         assert_eq!(app.setup_picker.as_ref().unwrap().options.len(), 1);
         app.on_key(KeyCode::Char('b').into());
@@ -6113,7 +6180,7 @@ mod tests {
         let providers = "[providers.alpha]\nprotocol = \"chat-completions\"\nbase_url = \"https://a.example\"\nauth = \"none\"\n[providers.beta]\nprotocol = \"chat-completions\"\nbase_url = \"https://b.example\"\nauth = \"none\"\n";
         let lib = yeda_core::library::Library::parse(Some(providers), None, [], None).unwrap();
         let mut app = super::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
-        app.submit(super::Prompt::Command, "setup provider");
+        app.submit(super::Prompt::Command, "setup llm providers");
         for key in "/bet".chars().map(KeyCode::Char).chain([KeyCode::Enter]) {
             app.on_key(key.into());
         }
@@ -6123,7 +6190,8 @@ mod tests {
 
     #[test]
     fn setup_pickers_draw_a_yellow_star_beside_the_default() {
-        let cfg = r#"default_llm = "primary"
+        let cfg = r#"[llm_defaults]
+default = "primary"
 [providers.p]
 protocol = "chat-completions"
 base_url = "https://example.test"
@@ -6143,7 +6211,7 @@ path = "papers"
         let lib = yeda_core::library::Library::parse(Some(cfg), None, [], None).unwrap();
         let mut app = super::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
-        for (command, name) in [("setup llm", "primary"), ("setup storage", "local")] {
+        for (command, name) in [("setup llm profiles", "primary"), ("setup storage", "local")] {
             app.submit(super::Prompt::Command, command);
             terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
             let cells = terminal.backend().buffer().content();
@@ -6164,7 +6232,8 @@ path = "papers"
 
         let dir = std::env::temp_dir().join(format!("yeda-setup-delete-{}", std::process::id()));
         let config = dir.join(CONFIG);
-        let original = r#"default_llm = "a"
+        let original = r#"[llm_defaults]
+default = "a"
 [providers.p]
 protocol = "chat-completions"
 base_url = "https://example.test"
@@ -6202,7 +6271,7 @@ columns = ["group"]
             app.on_key(delete);
         };
 
-        app.submit(Prompt::Command, "setup provider");
+        app.submit(Prompt::Command, "setup llm providers");
         ask_delete(&mut app);
         assert!(app.mode == Mode::Confirm && app.status.contains("'p'"));
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
@@ -6228,18 +6297,18 @@ columns = ["group"]
         assert!(app.lib.fulltext.location.is_none() && !app.lib.locations.contains_key("unused"));
         assert!(app.lib.locations.contains_key("used"));
 
-        app.submit(Prompt::Command, "setup llm");
+        app.submit(Prompt::Command, "setup llm profiles");
         ask_delete(&mut app);
         app.on_key(KeyCode::Char('n').into());
         assert!(app.mode == Mode::SetupPick && app.lib.llm.contains_key("a"));
         ask_delete(&mut app);
         app.on_key(confirm);
-        assert!(app.lib.default_llm.is_none() && app.lib.llm.is_empty());
+        assert!(app.lib.llm_defaults.default.is_none() && app.lib.llm.is_empty());
         assert!(app.setup_picker.as_ref().unwrap().options.is_empty());
         ask_delete(&mut app);
         assert!(app.mode == Mode::SetupPick);
 
-        app.submit(Prompt::Command, "setup provider");
+        app.submit(Prompt::Command, "setup llm providers");
         ask_delete(&mut app);
         app.on_key(confirm);
         assert!(app.lib.providers.is_empty());
