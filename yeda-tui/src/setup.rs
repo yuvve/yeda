@@ -122,8 +122,8 @@ pub const EXTRAS: [&str; 4] = ["url", "journal", "publisher", "abstract"];
 
 const ALIAS_HINT: &str = "optional; names the environment variable for this secret when several share a server: YEDA_…_ALIAS_<ALIAS>";
 const NAME_HINT: &str = "used as pdf.location and in :attach";
-const SIGN_IN_HINT: &str = "press Enter on an empty field to sign in in the browser; a saved sign-in is reused, type signin to sign in again";
-const CHOICE_HINT: &str = "all options shown · type to filter · ↓/↑ pick · Enter use · Esc restores · free text works";
+const SIGN_IN_HINT: &str = "press Ctrl-S with this field empty to sign in in the browser; a saved sign-in is reused, type signin to sign in again";
+const CHOICE_HINT: &str = "Enter opens the list · type to filter · Tab completes · free text works";
 
 /// What the form saves, once its connection works.
 #[derive(Clone, Debug)]
@@ -367,7 +367,7 @@ impl SetupForm {
                     ("Name", NAME_HINT),
                     ("Kind", CHOICE_HINT),
                     ("Folder", "inside yeda's Dropbox app folder, e.g. pdfs; empty is the app folder itself"),
-                    ("Code", if self.code_link.is_some() { "paste the code Dropbox shows, then press Enter" } else { SIGN_IN_HINT }),
+                    ("Code", if self.code_link.is_some() { "paste the code Dropbox shows, then press Ctrl-S" } else { SIGN_IN_HINT }),
                 ],
                 _ => &[("Name", NAME_HINT), ("Kind", CHOICE_HINT)],
             },

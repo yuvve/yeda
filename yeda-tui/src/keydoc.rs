@@ -24,7 +24,7 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("open", "open the PDF in the reader (yeda read)"),
     ("edit", "edit the reference file in $EDITOR; on a saved search in the library column, its name, query and sort"),
     ("note", "edit the reference's note in $EDITOR"),
-    ("duplicate", "a new reference filled in from the selected one, with its tags, collections and status; on a saved search in the library column, a new search; saved on Enter"),
+    ("duplicate", "a new reference filled in from the selected one, with its tags, collections and status; on a saved search in the library column, a new search; Ctrl-S saves"),
     ("mark", "mark or unmark the reference"),
     ("range", "mark a range as you move"),
     ("tags", "edit tags"),
@@ -76,7 +76,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (":cancel", "stop summarizing after the current paper"),
     (":export <table> <file.csv>", "export a table"),
     (":attach <file.pdf> [location]", "add a PDF, copying or uploading it to a location"),
-    (":new", "add a reference by hand, into the selected collection; saved on Enter"),
+    (":new", "add a reference by hand, into the selected collection; Ctrl-S saves"),
     (":cache", "download the selected or marked references' remote PDFs that are missing here or changed on the server"),
     (":storage migrate <location>", "copy the PDFs in the default location there, keeping their annotations, then make it the default; the originals stay"),
     (":detach", "remove one of the selected reference's PDFs with its annotations; the file stays where it is"),
@@ -86,13 +86,13 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (":graph[!] [citations]", "citation graph of the selected or marked references, from OpenAlex (:help explains it)"),
     (":graph tags", "the selected or marked references and their tags, clustered"),
     (":graph col <column>", "the same with a table column's values, such as :graph col group"),
-    (":discover[!] [--like] [--llm <profile>] [what]", "ask the LLM for papers like the marked ones (--like), or as described, searching the web and arXiv; with neither it opens a form; ! skips cached results; v marks, a adds"),
+    (":discover[!] [--like] [--llm <profile>] [what]", "ask the LLM for papers like the marked ones (--like), or as described, searching the web and arXiv; with neither it opens a form; ! skips cached results"),
     (":found", "the papers the last :discover found"),
     (":history", "past commands; Enter puts one on the command line (Ctrl-R there)"),
     (":setup", "list everything :setup sets, as it is set now; Enter changes one"),
-    (":setup provider|llm|storage|table", "Enter edits; type a new name to add; press Ctrl+D twice to delete; * on empty input sets the default LLM profile or storage location"),
+    (":setup provider|llm|storage|table", "Enter edits, Ctrl-A adds, dd deletes, * sets the default, / filters"),
     (":setup openalex", "set the optional OpenAlex API key, testing it first"),
-    (":setup web-search", "the search providers :discover uses; e edits one provider's optional key or SearXNG URL, testing it first"),
+    (":setup web-search", "the search providers :discover uses; Enter changes a row, e sets a key/URL"),
     (":setup proxy", "set the library proxies :fetch opens papers through"),
     (":setup sync", "pick the LLM profile that writes :sync's commit message, or none"),
     (":config [library|device]", "edit yeda.toml, or this device's config.toml, in $EDITOR"),
@@ -118,10 +118,29 @@ pub const TEXT_KEYS: &[(&str, &str)] = &[
     ("Left Right Home End", "move the cursor (Ctrl-A Ctrl-E: start / end)"),
     ("Backspace Delete", "delete before / at the cursor"),
     ("Ctrl-W Ctrl-U", "delete the word / everything before the cursor"),
-    ("Ctrl-G", "edit the text in $EDITOR (on the command line also Ctrl-X Ctrl-E)"),
+    ("Ctrl-G", "edit text in $EDITOR (never a masked field; on the command line also Ctrl-X Ctrl-E)"),
     ("Tab Shift-Tab", "on the command line: complete the last word"),
     ("Up Down", "on the command line: earlier / later commands"),
     ("Ctrl-R", "on the command line: past commands containing what is typed (:history)"),
+];
+
+pub const MODAL_KEYS: &[(&str, &str)] = &[
+    ("j / Down, k / Up", "browse next / previous row, wrapping"),
+    ("Ctrl-D / Ctrl-U", "browse half a page down / up, clamped"),
+    ("g / Home, G / End", "browse first / last row"),
+    ("Enter / a, i", "open a form field at the end, or at the start with i; act on a list item"),
+    ("Ctrl-A (browse)", "add where available"),
+    ("dd (browse)", "clear a field or remove an item; confirm stored entries and secrets with y"),
+    ("/ (browse)", "type a list filter; Enter keeps it, Esc clears it"),
+    ("Ctrl-S (browse)", "save or apply the form"),
+    ("Esc / q (browse)", "close without saving; clear a list filter first"),
+    ("Tab / Shift-Tab (browse)", "no action; other letters and digits do not edit a field"),
+    ("typing (edit)", "edit text and fuzzy-filter the field's options"),
+    ("Up / Down, Ctrl-P / Ctrl-N (edit)", "move through options"),
+    ("Tab (edit)", "complete to the highlighted or first option; in Filter, after the last |"),
+    ("Enter (edit)", "keep the highlighted option or typed text; option-only fields pick the first match if none is highlighted"),
+    ("Ctrl-S (edit)", "keep the edit and save or apply the form"),
+    ("Esc (edit)", "drop the edit and keep the old value"),
 ];
 
 pub const NOTES: &[(&str, &str)] = &[
@@ -162,6 +181,9 @@ pub fn rows(contexts: &[(&str, Bindings)]) -> Vec<(String, String)> {
     rows.push((String::new(), String::new()));
     rows.push(("[text boxes]".into(), "the command line, searches, forms and pickers".into()));
     rows.extend(TEXT_KEYS.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    rows.push((String::new(), String::new()));
+    rows.push(("[modals]".into(), "browse or edit in forms and pickers".into()));
+    rows.extend(MODAL_KEYS.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     rows.push((String::new(), String::new()));
     rows.extend(COMMANDS.iter().chain(NOTES).map(|(k, v)| (k.to_string(), v.to_string())));
     rows.remove(0);

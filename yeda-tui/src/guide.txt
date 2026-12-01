@@ -56,13 +56,13 @@ FILTER  ( f )
 
   A form with one box per field (author, title, year, tag, collection,
   status, type, DOI) plus free text. It edits the same query as /, so
-  everything above works inside the boxes, | and ! included. Ctrl-D and
-  Ctrl-U move between boxes, Ctrl-L clears a box and Ctrl-X every box,
-  Enter applies, Esc cancels.
+  everything above works inside the boxes, | and ! included. Enter opens a
+  field, dd clears it, Ctrl-X clears all fields, Ctrl-S applies the filter
+  and Esc closes without applying.
 
-  Below the boxes, values the library already has for that field are
-  suggested as you type (after the last |, if any). Ctrl-N and Ctrl-P pick
-  one, and Tab puts it in the box.
+  While editing, values already in the library are fuzzy-filtered as you
+  type. Up/Down (or Ctrl-P/Ctrl-N) highlight an option, and Tab completes
+  the highlighted or first option after the last |. Enter keeps the edit.
 
 SORT  ( s )
 
@@ -202,34 +202,44 @@ THE COMMAND LINE  ( : )
     Ctrl-R                 past commands containing what is typed (:history)
     Ctrl-G, Ctrl-X Ctrl-E  edit the command in $EDITOR; it comes back here
 
-  The cursor keys, Backspace, Delete and Ctrl-G work in every text box: the
-  searches, the filter form, :setup and the tag and collection pickers.
+  In a form or picker, j/k and Down/Up browse rows, Ctrl-D/Ctrl-U move half
+  a page, and g/G go to the ends. Enter or a opens a field at the end; i
+  opens it at the start. In a picker, all three act on the selected item.
+  Browsing never changes text. Ctrl-G opens the selected text field in
+  $EDITOR in Filter and :setup, except for masked fields.
 
-  :setup provider, llm, storage and table open a list of the existing ones. Type
-  to filter it; Enter opens the selected one's form, filled in. Typing a name
-  that is not there offers "+ new", which opens an empty form with that name.
-  Press Ctrl+D, then Ctrl+D again to delete the selected entry, or Esc to cancel.
-  Deleting an entry leaves PDFs, table data and credentials untouched. Providers
-  used by a profile and locations used by a PDF cannot be deleted.
+  While editing a field, use the same text editing keys as above.
+  Up/Down or Ctrl-P/Ctrl-N highlight an option, Tab completes it (or the
+  first option), and Enter keeps the highlighted option or typed text.
+  A field that requires an option uses the first match when none is
+  highlighted, and stays open without a match. Esc drops the edit;
+  Ctrl-S keeps it and saves the form. Esc in browsing closes without saving.
 
-  In the llm and storage lists, * on an empty input makes the selected one the
-  default (default_llm, or [fulltext] location). A yellow star marks the default.
-  Deleting the default entry clears that setting.
-  Picking a preset in the provider form fills its base URL and auth.
+  :setup provider, llm, storage and table list existing entries. Enter
+  edits one, Ctrl-A opens a blank form, and / filters the list. Enter
+  keeps the filter and Esc clears it. Press dd then y to delete the
+  selected entry. PDFs, table data and credentials stay put. Providers used
+  by a profile and locations used by a PDF cannot be deleted.
+
+  In the llm and storage lists, * makes the selected one the default
+  (default_llm, or [fulltext] location). A yellow star marks the default.
+  Deleting the default clears that setting.
+
+  In the tag picker (t), Enter toggles the selected tag and Ctrl-A names
+  a new one. Ctrl-S saves the tags; Esc cancels. In collection pickers,
+  Enter picks a collection and Ctrl-A names a new one. / filters either list.
 
   In an existing provider's form, leave the key blank to keep the stored key.
   Renaming the provider renames it in every profile that uses it. Changing the
   base URL asks y/n before the key moves to the new server: a key is only ever
   sent to the URL it was stored for.
 
-  In :setup, fields for presets, providers, auth, models, sorts and
-  reference types open a fuzzy list with every option shown and the current
-  value highlighted. Typing replaces the value and filters the list; Up/Down
-  or Tab/shift-Tab moves, Enter uses the highlighted value, Esc puts the old
-  value back and closes the list. A value of your own always works. Esc closes
-  the list first, then the form. The model list is fetched from the bound
-  provider when you focus Model; changing Provider fetches it for the new one.
-  If the server refuses, the error shows in the list and the form still works.
+  Opening a choice field in :setup shows every option, with the current
+  value highlighted. Typing filters the list; :setup also accepts free
+  text. Choosing a provider preset fills its base URL and auth.
+  Opening Model fetches the bound provider's model list; changing Provider
+  clears it. If the server refuses, the error shows in the list and the
+  form still accepts a model name.
 
   Options are written --name value (or --name=value), anywhere in a
   command: :discover --llm gpt swarm robots. -- ends the options, so what
@@ -248,7 +258,7 @@ SECRETS  ( :secrets, :envvars )
   Passwords, API keys and tokens are kept in the system secret store, never
   in a file. :secrets lists each one and where it comes from: envvar,
   session (entered this run, not saved), secret service, or not set. Enter
-  sets one, d removes the stored one.
+  sets one; dd then y removes the stored one.
 
   An environment variable overrides the secret store. Its name is made from
   the server's host, so a yeda.toml that points a provider somewhere else
@@ -373,24 +383,23 @@ FINDING PAPERS  ( :discover[!] [--like] [--llm <profile>] [what] )
   papers from what you give it: a description (:discover swarm
   exploration under comms loss) and, with --like, the marked references.
   The selected one never goes along. Without either,
-  :discover opens a form that starts with the marked papers: a adds a
-  paper, or edits the text under "Looking for", d removes one, ←/→ picks
-  the LLM, Enter searches and ! searches without cached results. The
-  text is free; the model reads it when it writes the queries and when
-  it ranks the papers, so it can say: must have "decentralized" in the
-  title.
+  :discover opens a form with the marked papers. Ctrl-A adds a paper,
+  dd removes one, and Enter edits Looking for or picks a model. Ctrl-S
+  searches; ! searches without cached results. The model reads the
+  description to write queries and rank papers, so it can say: must
+  have "decentralized" in the title.
 
   The model writes several queries; yeda searches the web
   providers and arXiv in parallel, matches the hits to OpenAlex works,
   drops what is not a paper, and has the model rank the rest. Every
   suggestion is in OpenAlex: ✓ found, ◎ already in the library. v marks
-  papers, and a adds the marked ones (else the selected one) by DOI or
+  papers, and Ctrl-A adds the marked ones (else the selected one) by DOI or
   URL; o opens a paper, q closes the list, and :found opens it again.
   :discover! skips cached results.
 
-  :setup web-search opens the provider list: a, f and d put the selected
-  provider in the always, fallback or disabled group, ←/→ cycles it, and
-  e sets its optional API key or, for searxng, its instance URL. Every
+  :setup web-search opens the provider list. Enter changes a provider's
+  group (always, fallback or disabled) or a Discover limit; Ctrl-S saves.
+  e sets an optional API key or, for searxng, its instance URL. Every
   "always" provider is searched; fallbacks run only if all of them fail.
   arXiv is always searched. The popup also sets how many queries the
   model writes (1-6) and how many papers are shown (1-50). Web search
@@ -507,9 +516,10 @@ STORAGE  ( :setup storage )
 
     local    Only the path.
     webdav   User and password; the password goes in the secret store.
-    dropbox  Press Enter with the Code field empty: yeda opens a link in the
-             browser. Allow yeda, paste the code Dropbox shows into Code, and
-             press Enter. yeda only sees its own app folder in Dropbox.
+    dropbox  Press Ctrl-S with Code empty. yeda opens the link in your
+             browser; y copies it. Allow yeda, paste the code Dropbox
+             shows into Code and press Ctrl-S. yeda only sees its own app
+             folder in Dropbox.
 
   The Dropbox sign-in is kept in the secret store, one per location, and is
   used again when the form is saved later; type signin in Code to sign in
@@ -543,6 +553,9 @@ LIBRARIES  ( yeda init, yeda import, yeda <dir> )
   whether Zotero stored it, linked it, or only has it on its WebDAV server.
   Zotero can stay open; it is only read.
 
+  Enter opens a field. In PDFs and Default, pick an option with Up/Down
+  and Enter. Ctrl-S creates or imports the library; Esc quits without saving.
+
   yeda <dir> opens that library. Without a folder, yeda opens the current
   folder if it is a library, else the default library.
 
@@ -571,7 +584,8 @@ SETUP  ( :setup, :config )
 
   :setup lists what it sets, as it is now: LLM providers and profiles,
   storage locations, the OpenAlex key, web search, library proxies and tables.
-  Enter opens that category's list or form. :config opens yeda.toml in $EDITOR, :config device
+  Enter opens that category's list or form. In a form, Enter edits a field
+  and Ctrl-S saves. :config opens yeda.toml in $EDITOR; :config device opens
   this device's config.toml.
 
   An LLM profile names a provider and a model; the provider holds where to

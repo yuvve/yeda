@@ -8,9 +8,11 @@ mod critic;
 mod discover;
 mod discoverform;
 mod fetch;
+mod field;
 mod keydoc;
 mod keys;
 mod log;
+mod nav;
 mod ops;
 mod pdftext;
 mod poppler;
@@ -521,7 +523,7 @@ fn run(term: &mut DefaultTerminal, app: &mut App) -> Result<()> {
                 Err(e) => app.status = format!("editor: {e}"),
             }
         }
-        if let Some((path, line)) = app.edit.take() {
+        if let Some((path, line)) = app.edit_file.take() {
             if let Some(parent) = path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
