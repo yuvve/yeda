@@ -31,7 +31,7 @@ pub enum Kind {
     Firecrawl,
     /// The URL of a SearXNG instance.
     Searxng,
-    Sync,
+    LlmDefaults,
 }
 
 impl Kind {
@@ -94,8 +94,18 @@ pub enum Choice {
     Models,
     Sort,
     RefKind,
+    Profiles,
     SyncProfiles,
 }
+
+const LLM_DEFAULT_FIELDS: [(&str, &str, &str); 6] = [
+    ("default", "Default", "the profile every feature uses unless it names its own"),
+    ("discover", "Discover", "empty uses the default"),
+    ("summarize", "Summarize", "empty uses the default"),
+    ("critic", "Critic", "empty uses the default"),
+    ("do", "Do", "plans for :do; empty uses the default"),
+    ("sync", "Sync", "writes :sync's commit message from the staged diff, which goes to the provider; none turns it off; empty uses the default"),
+];
 
 /// The Preset field's value for a provider whose every field is set by hand.
 pub const CUSTOM: &str = "custom";
@@ -185,7 +195,13 @@ impl SetupForm {
             Kind::Openalex => vec![String::new()],
             Kind::Keenable | Kind::Exa | Kind::Parallel | Kind::Firecrawl => vec![String::new()],
             Kind::Searxng => vec![lib.web_search.searxng_url.clone().unwrap_or_default(), String::new(), String::new()],
-            Kind::Sync => vec![lib.sync.llm.clone().unwrap_or_else(|| "none".into())],
+            Kind::LlmDefaults => {
+                let d = &lib.llm_defaults;
+                [&d.default, &d.discover, &d.summarize, &d.critic, &d.r#do, &d.sync]
+                    .into_iter()
+                    .map(|v| v.clone().unwrap_or_default())
+                    .collect()
+            }
             Kind::Proxy => match (yeda_core::fulltext::proxy_preset(name), lib.fulltext.proxy.get(name)) {
                 (Some(url), _) => vec![name.into(), name.into(), url.into()],
                 (None, Some(url)) => vec![CUSTOM.into(), name.into(), url.clone()],
@@ -213,7 +229,7 @@ impl SetupForm {
             Kind::Provider | Kind::Llm if !name.is_empty() => 1,
             Kind::Proxy if !name.is_empty() => 1,
             Kind::Provider | Kind::Llm | Kind::Openalex | Kind::Proxy | Kind::Searxng => 0,
-            Kind::Keenable | Kind::Exa | Kind::Parallel | Kind::Firecrawl | Kind::Sync => 0,
+            Kind::Keenable | Kind::Exa | Kind::Parallel | Kind::Firecrawl | Kind::LlmDefaults => 0,
             _ if name.is_empty() => 0,
             _ => 1,
         };
@@ -225,7 +241,7 @@ impl SetupForm {
         let described = if kind == Kind::Table { lib.tables.get(name).map(|t| t.describe.clone()).unwrap_or_default() } else { BTreeMap::new() };
         let origin = lib.providers.get(name).filter(|_| kind == Kind::Provider).map(|p| (name.to_string(), p.url().to_string()));
         let (proxies, own) = (lib.fulltext.proxies.clone(), lib.fulltext.proxy.clone());
-        let profiles = if kind == Kind::Sync { lib.llm.keys().cloned().collect() } else { Vec::new() };
+        let profiles = if kind == Kind::LlmDefaults { lib.llm.keys().cloned().collect() } else { Vec::new() };
         let mut form = SetupForm { kind, values, sel, testing: false, old, sign_in_url: None, code_link: None, origin, confirm_move: false, moving_confirmed: false, key_stored: false, proxies, own, profiles, shown: Vec::new(), described };
         form.sync_columns();
         form
@@ -309,7 +325,7 @@ impl SetupForm {
             Kind::Llm => vec!["documents", "structured_output"],
             Kind::Table => vec!["describe"],
             Kind::Proxy => vec!["proxies", "proxy"],
-            Kind::Sync => vec!["llm"],
+            Kind::LlmDefaults => LLM_DEFAULT_FIELDS.iter().map(|&(key, _, _)| key).collect(),
             Kind::Storage => vec!["kind", "url", "user", "alias", "folder"],
             _ => vec![],
         }
@@ -328,7 +344,7 @@ impl SetupForm {
                 ("Name", if self.locked(1) { "the preset's" } else { "names it in the list" }),
                 ("URL", if self.locked(2) { "the preset's" } else { "https, with {url} where the paper's address goes" }),
             ],
-            Kind::Sync => &[("LLM profile", "summarizes :sync's changes; none keeps yeda sync; :setup llm adds profiles")],
+            Kind::LlmDefaults => return LLM_DEFAULT_FIELDS.iter().map(|&(_, label, hint)| (label.into(), hint)).collect(),
             Kind::Provider => {
                 let token = match auth_of(&self.values[4]) {
                     Auth::None => "none: this server takes no key",
@@ -416,7 +432,8 @@ impl SetupForm {
             (Kind::Search, 2) => Some(Choice::Sort),
             (Kind::Reference, 0) => Some(Choice::RefKind),
             (Kind::Proxy, 0) => Some(Choice::ProxyPresets),
-            (Kind::Sync, 0) => Some(Choice::SyncProfiles),
+            (Kind::LlmDefaults, 0..=4) => Some(Choice::Profiles),
+            (Kind::LlmDefaults, 5) => Some(Choice::SyncProfiles),
             _ => None,
         }
     }
@@ -425,7 +442,7 @@ impl SetupForm {
         match self.kind {
             Kind::Openalex => "openalex",
             Kind::Proxy => "proxy",
-            Kind::Sync => "sync",
+            Kind::LlmDefaults => "llm_defaults",
             Kind::Keenable => "keenable",
             Kind::Exa => "exa",
             Kind::Parallel => "parallel",
@@ -507,7 +524,7 @@ impl SetupForm {
                 }
                 let p = Profile::deserialize(toml::Value::Table(t.clone())).map_err(|e| anyhow::anyhow!("{}", e.message()))?;
                 if p.provider.is_empty() {
-                    bail!("pick a provider; set one up with :setup provider");
+                    bail!("pick a provider; set one up with :setup llm providers");
                 }
                 if p.model.is_empty() {
                     bail!("give the model's name");
@@ -598,14 +615,13 @@ impl SetupForm {
                 }
                 Setup::Untested
             }
-            Kind::Sync => {
-                match v[0] {
-                    "none" => {}
-                    "" => bail!("pick an LLM profile, or none"),
-                    p if self.profiles.iter().any(|n| n == p) => {
-                        t.insert("llm".into(), p.into());
+            Kind::LlmDefaults => {
+                for ((key, label, _), v) in LLM_DEFAULT_FIELDS.into_iter().zip(v) {
+                    if v.is_empty() {
+                        continue;
                     }
-                    p => bail!("no LLM profile '{p}'; pick one, or none"),
+                    anyhow::ensure!((key == "sync" && v == "none") || self.profiles.iter().any(|n| n == v), "no LLM profile '{v}' for {label}; pick one");
+                    t.insert(key.into(), v.into());
                 }
                 Setup::Untested
             }
@@ -676,6 +692,7 @@ pub fn choices(choice: Choice, lib: &Library) -> Vec<(String, String)> {
         Choice::Documents => return Documents::ALL.map(|d| (d.name().to_string(), d.name().to_string())).into(),
         Choice::StructuredOutput => return StructuredOutput::ALL.map(|s| (s.name().to_string(), s.name().to_string())).into(),
         Choice::BoundProviders => return lib.providers.keys().map(|n| (n.clone(), n.clone())).collect(),
+        Choice::Profiles => return lib.llm.keys().map(|n| (n.clone(), n.clone())).collect(),
         Choice::SyncProfiles => return std::iter::once("none").chain(lib.llm.keys().map(String::as_str).filter(|n| *n != "none")).map(|n| (n.into(), n.into())).collect(),
         Choice::Models => return Vec::new(),
         Choice::Auth => &[("api-key", "api-key"), ("none", "none")],
@@ -750,27 +767,55 @@ fn proxy_detail(entry: &str, lib: &Library) -> String {
     }
 }
 
-/// The `:setup` list: what each row sets, what it is for, and the command that changes it.
-pub fn overview() -> Vec<[String; 3]> {
+pub struct MenuRow {
+    pub what: &'static str,
+    pub about: &'static str,
+    pub command: &'static str,
+    /// Why the row cannot be opened yet.
+    pub blocked: Option<&'static str>,
+}
+
+pub fn overview() -> Vec<MenuRow> {
     [
-        ("LLM providers", "the servers that answer LLM requests, and how to sign in to them", "setup provider"),
-        ("LLM profiles", "a provider and a model; the default one runs :summarize and :discover", "setup llm"),
+        ("LLM", "providers, profiles, and the profile each feature uses", "setup llm"),
         ("Storage", "where the PDFs are kept", "setup storage"),
         ("OpenAlex API key", "lifts OpenAlex's daily limit on metadata lookups", "setup openalex"),
         ("Web search", "the search providers :discover uses", "setup web-search"),
         ("Library proxies", "the proxies :fetch opens paywalled papers through", "setup proxy"),
         ("Tables", "one row per paper, one column per question the LLM answers", "setup table"),
-        ("Sync summary", "the LLM profile that writes :sync's commit message, or none", "setup sync"),
         ("yeda.toml", "everything else in the library's config", "config library"),
         ("config.toml", "this device's config", "config device"),
     ]
-    .map(|(what, about, command)| [what.into(), about.into(), command.into()])
+    .map(|(what, about, command)| MenuRow { what, about, command, blocked: None })
     .into()
+}
+
+pub fn llm_menu(lib: &Library) -> Vec<MenuRow> {
+    vec![
+        MenuRow {
+            what: "Providers",
+            about: "the servers that answer LLM requests, and how to sign in to them",
+            command: "setup llm providers",
+            blocked: None,
+        },
+        MenuRow {
+            what: "Profiles",
+            about: "a provider and a model",
+            command: "setup llm profiles",
+            blocked: lib.providers.is_empty().then_some("set up a provider first"),
+        },
+        MenuRow {
+            what: "Defaults",
+            about: "the profile each feature uses; :sync's summary or none",
+            command: "setup llm defaults",
+            blocked: lib.llm.is_empty().then_some("set up a profile first"),
+        },
+    ]
 }
 
 /// The profile bound to the provider it names.
 pub fn bind(providers: &BTreeMap<String, Provider>, name: &str, p: &Profile) -> Result<Bound> {
-    let provider = providers.get(&p.provider).with_context(|| format!("no provider named '{}'; set it up with :setup provider", p.provider))?;
+    let provider = providers.get(&p.provider).with_context(|| format!("no provider named '{}'; set it up with :setup llm providers", p.provider))?;
     Bound::new(name, p, &p.provider, provider)
 }
 
@@ -785,7 +830,7 @@ pub fn profile_credential(
     let bound = bind(providers, name, p)?;
     let key = lookup(&yeda_secrets::provider_account(&bound.provider, bound.url()))?;
     if bound.needs_key() && key.is_none() {
-        bail!("provider '{}' has no credential yet; set it with :setup provider", bound.provider);
+        bail!("provider '{}' has no credential yet; set it with :setup llm providers", bound.provider);
     }
     Ok((bound, key))
 }
@@ -851,22 +896,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sync_form_picks_a_profile_or_none() {
+    fn defaults_form_picks_profiles_per_feature() {
         let cfg = "[providers.p]\nprotocol = \"chat-completions\"\nbase_url = \"https://x.example\"\nauth = \"none\"\n[llm.a]\nprovider = \"p\"\nmodel = \"m\"\n[llm.none]\nprovider = \"p\"\nmodel = \"m\"\n";
         let lib = Library::parse(Some(cfg), None, [], None).unwrap();
-        assert_eq!(SetupForm::new(Kind::Sync, "", &lib).values, ["none"]);
-        let lib = Library::parse(Some(&format!("{cfg}[sync]\nllm = \"a\"\n")), None, [], None).unwrap();
-        let mut form = SetupForm::new(Kind::Sync, "", &lib);
-        assert_eq!(form.values, ["a"]);
-        assert_eq!(choices(form.choice(0).unwrap(), &lib), [("none".into(), "none".into()), ("a".into(), "a".into())]);
-        assert_eq!(form.section().unwrap().0.to_string(), "llm = \"a\"\n");
-        form.values[0] = "none".into();
-        assert!(form.section().unwrap().0.is_empty());
-        form.values[0] = "b".into();
-        assert!(form.section().unwrap_err().to_string().contains("no LLM profile 'b'"));
-        form.values[0].clear();
-        assert!(form.section().unwrap_err().to_string().contains("pick an LLM profile"));
-        assert_eq!(form.rewritten(), ["llm"]);
+        let blank = SetupForm::new(Kind::LlmDefaults, "", &lib);
+        assert_eq!(blank.values, ["", "", "", "", "", ""]);
+        assert!(blank.section().unwrap().0.is_empty());
+        let lib = Library::parse(Some(&format!("{cfg}[llm_defaults]\ndefault = \"a\"\nsync = \"none\"\n")), None, [], None).unwrap();
+        let mut form = SetupForm::new(Kind::LlmDefaults, "", &lib);
+        assert_eq!(form.values, ["a", "", "", "", "", "none"]);
+        assert_eq!(choices(form.choice(0).unwrap(), &lib), [("a".into(), "a".into()), ("none".into(), "none".into())]);
+        assert_eq!(choices(form.choice(5).unwrap(), &lib), [("none".into(), "none".into()), ("a".into(), "a".into())]);
+        assert_eq!(form.section().unwrap().0.to_string(), "default = \"a\"\nsync = \"none\"\n");
+        form.values[3] = "b".into();
+        assert_eq!(form.section().unwrap_err().to_string(), "no LLM profile 'b' for Critic; pick one");
+        assert_eq!(form.rewritten(), ["default", "discover", "summarize", "critic", "do", "sync"]);
     }
 
     #[test]
@@ -1000,13 +1044,13 @@ mod tests {
         assert!(g.section().is_err());
         g.values[4].clear();
         let saved = Library::parse(Some(&format!("{cfg}[llm.new]\n{t}")), None, [], None).unwrap();
-        let (name, b) = saved.llm_profile(Some("new")).unwrap();
+        let (name, b) = saved.llm_profile(yeda_core::library::LlmFeature::Discover, Some("new")).unwrap();
         assert_eq!((name.as_str(), b.model.as_str(), b.provider.as_str(), b.url()), ("new", "gpt-5.1", "codex", "https://api.openai.com/v1"));
         g.values[2].clear();
         assert!(g.section().unwrap_err().to_string().contains("model"));
         g.values[1].clear();
         g.values[2] = "m".into();
-        assert!(g.section().unwrap_err().to_string().contains(":setup provider"));
+        assert!(g.section().unwrap_err().to_string().contains(":setup llm providers"));
 
         // A profile that names a provider the library lacks is refused when it is tested.
         let orphans = Library::parse(Some("[llm.ghost]\nprovider = \"nowhere\"\nmodel = \"m\"\n"), None, [], None).unwrap();
@@ -1029,7 +1073,7 @@ mod tests {
         assert!((c.url(), key.as_deref()) == ("https://localhost:8080/v1", None));
 
         let err = profile_credential(&lib.providers, "a", &lib.llm["a"], |_| Ok(None)).unwrap_err().to_string();
-        assert!(err.contains("provider 'cx'") && err.contains(":setup provider"), "{err}");
+        assert!(err.contains("provider 'cx'") && err.contains(":setup llm providers"), "{err}");
         let err = profile_credential(&lib.providers, "a", &lib.llm["a"], |_| Err(anyhow::anyhow!("secret store unavailable"))).unwrap_err().to_string();
         assert!(err.contains("secret store unavailable"), "{err}");
 
@@ -1051,16 +1095,16 @@ mod tests {
     }
 
     #[test]
-    fn overview_explains_each_setting_and_lists_none() {
+    fn overview_explains_each_setting() {
         let rows = overview();
-        assert!(rows.iter().all(|r| !r[1].is_empty()));
-        assert_eq!((rows[0][0].as_str(), rows[0][2].as_str()), ("LLM providers", "setup provider"));
+        assert!(rows.iter().all(|r| !r.about.is_empty()));
+        assert_eq!((rows[0].what, rows[0].command), ("LLM", "setup llm"));
     }
 
 
     #[test]
     fn entries_list_the_settings() {
-        let cfg = "default_llm = \"b\"\n[providers.p]\nprotocol = \"chat-completions\"\nbase_url = \"https://x.example\"\nauth = \"none\"\n[llm.a]\nprovider = \"p\"\nmodel = \"m\"\n[llm.b]\nprovider = \"p\"\nmodel = \"n\"\n[fulltext]\nlocation = \"dav\"\n[locations.dav]\nkind = \"webdav\"\nurl = \"https://dav.example/\"\nuser = \"u\"\n";
+        let cfg = "[llm_defaults]\ndefault = \"b\"\n[providers.p]\nprotocol = \"chat-completions\"\nbase_url = \"https://x.example\"\nauth = \"none\"\n[llm.a]\nprovider = \"p\"\nmodel = \"m\"\n[llm.b]\nprovider = \"p\"\nmodel = \"n\"\n[fulltext]\nlocation = \"dav\"\n[locations.dav]\nkind = \"webdav\"\nurl = \"https://dav.example/\"\nuser = \"u\"\n";
         let lib = Library::parse(Some(cfg), None, [], None).unwrap();
         let llm = entries(Kind::Llm, &lib);
         assert_eq!((llm[0].1.as_str(), llm[1].1.as_str()), ("p · m", "p · n"));
