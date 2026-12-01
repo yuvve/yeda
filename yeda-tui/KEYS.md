@@ -166,11 +166,11 @@ browse or edit in forms and pickers
 | `:found` | the papers the last :discover found |
 | `:history` | past commands; Enter puts one on the command line (Ctrl-R there) |
 | `:setup` | list everything :setup sets, as it is set now; Enter changes one |
-| `:setup provider\|llm\|storage\|table` | Enter edits, Ctrl-A adds, dd deletes, * sets the default, / filters |
+| `:setup llm providers\|profiles, :setup storage\|table` | Enter edits, Ctrl-A adds, dd deletes, / filters; * in storage sets the default |
 | `:setup openalex` | set the optional OpenAlex API key, testing it first |
 | `:setup web-search` | the search providers :discover uses; Enter changes a row, e sets a key/URL |
 | `:setup proxy` | set the library proxies :fetch opens papers through |
-| `:setup sync` | pick the LLM profile that writes :sync's commit message, or none |
+| `:setup llm defaults` | the profile every LLM feature uses, one per feature, and :sync's summary or none |
 | `:config [library\|device]` | edit yeda.toml, or this device's config.toml, in $EDITOR |
 | `:secrets` | every password, API key and OAuth token the config uses: where each is set; set, replace or remove them |
 | `:envvars` | the environment variable that sets each secret, and which ones need an alias to tell them apart |

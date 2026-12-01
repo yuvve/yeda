@@ -5,7 +5,7 @@ use crate::field::{Done, Edit, Kind, Opt};
 use crate::nav::{self, Nav};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::collections::HashSet;
-use yeda_core::{library::{Library, Ref}, search::Searcher};
+use yeda_core::{library::{Library, LlmFeature, Ref}, search::Searcher};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Row {
@@ -42,11 +42,11 @@ pub struct DiscoverForm {
 }
 
 impl DiscoverForm {
-    /// Starts with `papers`; the LLM is `llm`, else `default_llm`, else the first profile. A wrong
-    /// name is only reported, since the form can still pick another.
+    /// Starts with `papers`; the LLM is `llm`, else the Discover or global default, else the first profile.
+    /// A wrong name is only reported, since the form can still pick another.
     pub fn new(lib: &Library, papers: &[&Ref], llm: Option<&str>) -> Self {
         let llms: Vec<String> = lib.llm.keys().cloned().collect();
-        let wanted = llm.or(lib.default_llm.as_deref());
+        let wanted = llm.or(lib.llm_defaults.pick(LlmFeature::Discover));
         let at = wanted.and_then(|w| llms.iter().position(|l| l == w));
         let llm_note = match (wanted, at) {
             _ if llms.is_empty() => Some("no [llm.<name>] profile configured".to_string()),
@@ -197,7 +197,7 @@ impl DiscoverForm {
 mod tests {
     use super::*;
 
-    const CONFIG: &str = "default_llm = \"b\"\n[llm.a]\nprovider = \"p\"\nmodel = \"m\"\n[llm.b]\nprovider = \"p\"\nmodel = \"m\"\n[providers.p]\nprotocol = \"chat-completions\"\nbase_url = \"https://x.test/v1\"\nauth = \"api-key\"\n";
+    const CONFIG: &str = "[llm.a]\nprovider = \"p\"\nmodel = \"m\"\n[llm.b]\nprovider = \"p\"\nmodel = \"m\"\n[providers.p]\nprotocol = \"chat-completions\"\nbase_url = \"https://x.test/v1\"\nauth = \"api-key\"\n[llm_defaults]\ndefault = \"b\"\n";
 
     fn key(form: &mut DiscoverForm, lib: &Library, code: KeyCode) -> Outcome {
         form.key(KeyEvent::from(code), lib, &mut Searcher::new(), 10)
@@ -210,17 +210,20 @@ mod tests {
     }
 
     #[test]
-    fn starts_with_the_given_papers_and_the_default_llm() {
+    fn starts_with_the_given_papers_and_the_discover_or_global_profile() {
         let lib = Library::parse(Some(CONFIG), None, [], None).unwrap();
         let seed = Ref { key: "seed".into(), title: "Seed".into(), ..Default::default() };
         let form = DiscoverForm::new(&lib, &[&seed], None);
         assert_eq!((form.summary().as_str(), form.llm_name(), form.llm_note.as_deref()), ("uses 1 paper · b", Some("b"), None));
         assert_eq!(DiscoverForm::new(&lib, &[], None).summary(), "uses nothing yet");
+
+        let lib = Library::parse(Some(&format!("{CONFIG}discover = \"a\"\n")), None, [], None).unwrap();
+        assert_eq!(DiscoverForm::new(&lib, &[], None).llm_name(), Some("a"));
     }
 
     #[test]
-    fn a_wrong_default_llm_still_opens_the_form() {
-        let lib = Library::parse(Some(&CONFIG.replace("default_llm = \"b\"", "default_llm = \"gone\"")), None, [], None).unwrap();
+    fn a_wrong_default_profile_still_opens_the_form() {
+        let lib = Library::parse(Some(&CONFIG.replace("default = \"b\"", "default = \"gone\"")), None, [], None).unwrap();
         let mut form = DiscoverForm::new(&lib, &[], None);
         assert_eq!((form.llm_name(), form.llm_note.as_deref()), (Some("a"), Some("gone is not an llm profile")));
         form.sel = form.rows().iter().position(|r| *r == Row::Llm).unwrap();

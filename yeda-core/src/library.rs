@@ -202,11 +202,10 @@ struct Config {
     tables: BTreeMap<String, Table>,
     providers: BTreeMap<String, Provider>,
     llm: BTreeMap<String, Profile>,
-    default_llm: Option<String>,
+    llm_defaults: Option<LlmDefaults>,
     graph: Option<crate::graph::Settings>,
     fulltext: Option<crate::fulltext::Settings>,
     cite: Option<CiteSettings>,
-    sync: Option<SyncSettings>,
     web_search: Option<toml::Table>,
 }
 
@@ -218,10 +217,38 @@ pub struct CiteSettings {
     pub format: Option<String>,
 }
 
+/// `[llm_defaults]` in yeda.toml: the profile each LLM feature uses.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
-pub struct SyncSettings {
-    pub llm: Option<String>,
+pub struct LlmDefaults {
+    pub default: Option<String>,
+    pub discover: Option<String>,
+    pub summarize: Option<String>,
+    pub critic: Option<String>,
+    pub r#do: Option<String>,
+    /// `none` turns off `:sync`'s summary.
+    pub sync: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlmFeature {
+    Discover,
+    Summarize,
+    Critic,
+    Do,
+}
+
+impl LlmDefaults {
+    /// The feature's own profile, else the global default.
+    pub fn pick(&self, feature: LlmFeature) -> Option<&str> {
+        let profile = match feature {
+            LlmFeature::Discover => &self.discover,
+            LlmFeature::Summarize => &self.summarize,
+            LlmFeature::Critic => &self.critic,
+            LlmFeature::Do => &self.r#do,
+        };
+        profile.as_deref().or(self.default.as_deref())
+    }
 }
 
 /// The keys of the device config; `locations` may also be in `yeda.toml`.
@@ -245,7 +272,7 @@ pub struct Library {
     /// `[providers.<name>]`: where and how to reach each LLM server.
     pub providers: BTreeMap<String, Provider>,
     pub llm: BTreeMap<String, Profile>,
-    pub default_llm: Option<String>,
+    pub llm_defaults: LlmDefaults,
     /// `[graph]`, for citation graphs.
     pub graph: crate::graph::Settings,
     /// `[fulltext]`, for fetching PDFs.
@@ -253,7 +280,6 @@ pub struct Library {
     /// `[web_search]`, for `:discover`.
     pub web_search: crate::web_search::Settings,
     pub cite: CiteSettings,
-    pub sync: SyncSettings,
     /// Config the user should know about but that does not stop the load.
     pub warnings: Vec<String>,
     pub refs: Vec<Ref>,
@@ -351,7 +377,9 @@ impl Library {
             lib.tables.extend(cfg.tables);
             lib.providers.extend(cfg.providers);
             lib.llm.extend(cfg.llm);
-            lib.default_llm = cfg.default_llm.or(lib.default_llm);
+            if let Some(d) = cfg.llm_defaults {
+                lib.llm_defaults = d;
+            }
             if let Some(g) = cfg.graph {
                 lib.graph = g;
             }
@@ -360,9 +388,6 @@ impl Library {
             }
             if let Some(c) = cfg.cite {
                 lib.cite = c;
-            }
-            if let Some(s) = cfg.sync {
-                lib.sync = s;
             }
             if let Some(t) = cfg.web_search {
                 let (settings, warnings) = crate::web_search::Settings::parse(Some(&t)).context(CONFIG)?;
@@ -438,8 +463,13 @@ impl Library {
         let mut shared = self.shared.clone();
         let removed = shared.get_mut(section).and_then(toml::Value::as_table_mut).and_then(|entries| entries.remove(name));
         anyhow::ensure!(removed.is_some(), "no '{name}' entry under [{section}] in {CONFIG}");
-        if matches!(entry, ConfigEntry::Llm) && self.default_llm.as_deref() == Some(name) {
-            shared.remove("default_llm");
+        if matches!(entry, ConfigEntry::Llm)
+            && let Some(defaults) = shared.get_mut("llm_defaults").and_then(toml::Value::as_table_mut)
+        {
+            defaults.retain(|_, v| v.as_str() != Some(name));
+            if defaults.is_empty() {
+                shared.remove("llm_defaults");
+            }
         }
         if matches!(entry, ConfigEntry::Location) && self.fulltext.location.as_deref() == Some(name) {
             config_section(&mut shared, "fulltext")?.remove("location");
@@ -460,16 +490,31 @@ impl Library {
         })
     }
 
-    /// The named profile, else `default_llm`, else the only profile configured, bound to its provider.
-    pub fn llm_profile(&self, name: Option<&str>) -> Result<(String, Bound)> {
-        let name = match (name, &self.default_llm) {
-            (Some(n), _) => n.to_string(),
-            (None, Some(d)) => d.clone(),
-            (None, None) if self.llm.len() == 1 => self.llm.keys().next().unwrap().clone(),
-            (None, None) if self.llm.is_empty() => bail!("no [llm.<name>] profile configured"),
-            (None, None) => bail!("several llm profiles ({}); set default_llm or pass --llm <profile>", self.llm.keys().cloned().collect::<Vec<_>>().join(", ")),
+    /// The named profile, else the feature or global default, else the only configured profile.
+    pub fn llm_profile(&self, feature: LlmFeature, name: Option<&str>) -> Result<(String, Bound)> {
+        let name = match name.or(self.llm_defaults.pick(feature)) {
+            Some(n) => n,
+            None if self.llm.len() == 1 => self.llm.keys().next().unwrap(),
+            None if self.llm.is_empty() => bail!("no [llm.<name>] profile configured"),
+            None => {
+                let list = self.llm.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+                bail!("several llm profiles ({list}); set a default with :setup llm defaults or pass --llm <profile>");
+            }
         };
-        let p = self.llm.get(&name).with_context(|| format!("no llm profile named '{name}'"))?;
+        self.bind_profile(name)
+    }
+
+    /// The profile that writes `:sync`'s commit message: `[llm_defaults] sync`, else `default`.
+    /// Never falls back to the only profile, since the diff leaves the device.
+    pub fn sync_profile(&self) -> Option<Result<(String, Bound)>> {
+        match self.llm_defaults.sync.as_deref().or(self.llm_defaults.default.as_deref()) {
+            None | Some("none") => None,
+            Some(name) => Some(self.bind_profile(name)),
+        }
+    }
+
+    fn bind_profile(&self, name: &str) -> Result<(String, Bound)> {
+        let p = self.llm.get(name).with_context(|| format!("no llm profile named '{name}'"))?;
         let settings = self
             .providers
             .get(&p.provider)
@@ -477,7 +522,7 @@ impl Library {
         if p.model.trim().is_empty() {
             bail!("llm.{name}: give the model's name");
         }
-        Ok((name.clone(), Bound::new(&name, p, &p.provider, settings)?))
+        Ok((name.into(), Bound::new(name, p, &p.provider, settings)?))
     }
 
     pub fn get(&self, key: &str) -> Option<&Ref> {
@@ -650,15 +695,41 @@ fn expand_home(p: &str, home: Option<&Path>) -> PathBuf {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn sync_profile_is_optional_and_shared() {
-        let configured = "[sync]\nllm = \"a\"\n";
-        let lib = Library::parse(Some(configured), None, [], None).unwrap();
-        assert_eq!(lib.sync.llm.as_deref(), Some("a"));
-        for config in ["[sync]\n", ""] {
-            let lib = Library::parse(Some(config), None, [], None).unwrap();
-            assert!(lib.sync.llm.is_none());
-        }
+    fn llm_defaults_pick_a_profile_per_feature() {
+        let one = "[providers.p]\npreset = \"anthropic\"\n[llm.a]\nprovider = \"p\"\nmodel = \"a\"\n";
+        let two = format!("{one}[llm.b]\nprovider = \"p\"\nmodel = \"b\"\n");
+        let configured = "[llm_defaults]\ndefault = \"a\"\ncritic = \"b\"\n";
+        let cfg = format!("{two}{configured}");
+        let lib = Library::parse(Some(&cfg), None, [], None).unwrap();
+        assert_eq!(lib.llm_profile(LlmFeature::Discover, None).unwrap().0, "a");
+        assert_eq!(lib.llm_profile(LlmFeature::Critic, None).unwrap().0, "b");
+        assert_eq!(lib.llm_profile(LlmFeature::Critic, Some("a")).unwrap().0, "a");
+        assert_eq!(lib.sync_profile().unwrap().unwrap().0, "a");
+
+        let disabled = Library::parse(Some(&format!("{cfg}sync = \"none\"\n")), None, [], None).unwrap();
+        assert!(disabled.sync_profile().is_none());
+        let overridden = Library::parse(Some(&format!("{cfg}sync = \"b\"\n")), None, [], None).unwrap();
+        assert_eq!(overridden.sync_profile().unwrap().unwrap().0, "b");
+
+        let lib = Library::parse(Some(one), None, [], None).unwrap();
+        assert_eq!(lib.llm_profile(LlmFeature::Discover, None).unwrap().0, "a");
+        assert!(lib.sync_profile().is_none());
         assert!(Library::parse(None, Some(configured), [], None).is_err());
+    }
+
+    #[test]
+    fn removing_an_llm_profile_clears_its_defaults() {
+        let cfg = "[providers.p]\npreset = \"anthropic\"\n[llm.a]\nprovider = \"p\"\nmodel = \"a\"\n[llm.b]\nprovider = \"p\"\nmodel = \"b\"\n[llm_defaults]\ndefault = \"a\"\nsync = \"a\"\ncritic = \"b\"\n";
+        let lib = Library::parse(Some(cfg), None, [], None).unwrap();
+        let Effect::Write { bytes, .. } = lib.remove_config_entry(ConfigEntry::Llm, "a").unwrap() else { panic!() };
+        let saved = std::str::from_utf8(&bytes).unwrap();
+        let parsed: toml::Table = toml::from_str(saved).unwrap();
+        assert_eq!(parsed["llm_defaults"].as_table().unwrap().to_string(), "critic = \"b\"\n");
+
+        let lib = Library::parse(Some(saved), None, [], None).unwrap();
+        let Effect::Write { bytes, .. } = lib.remove_config_entry(ConfigEntry::Llm, "b").unwrap() else { panic!() };
+        let parsed: toml::Table = toml::from_str(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        assert!(!parsed.contains_key("llm_defaults"));
     }
 
     #[test]
@@ -709,13 +780,13 @@ mod tests {
     fn binds_profiles_to_their_provider_and_refuses_a_missing_one() {
         let cfg = "[providers.claude]\npreset = \"anthropic\"\n[llm.a]\nprovider = \"claude\"\nmodel = \"claude-opus-5-5\"\n[llm.b]\nprovider = \"claude\"\nmodel = \"claude-sonnet-5-5\"\n";
         let lib = Library::parse(Some(cfg), None, [], None).unwrap();
-        let (name, a) = lib.llm_profile(Some("a")).unwrap();
-        let (_, b) = lib.llm_profile(Some("b")).unwrap();
+        let (name, a) = lib.llm_profile(LlmFeature::Discover, Some("a")).unwrap();
+        let (_, b) = lib.llm_profile(LlmFeature::Discover, Some("b")).unwrap();
         assert_eq!((name.as_str(), a.url(), b.url()), ("a", "https://api.anthropic.com/v1", "https://api.anthropic.com/v1"));
         assert_eq!((a.model.as_str(), b.model.as_str()), ("claude-opus-5-5", "claude-sonnet-5-5"));
 
         let orphan = Library::parse(Some("[llm.a]\nprovider = \"nowhere\"\nmodel = \"m\"\n"), None, [], None).unwrap();
-        let err = orphan.llm_profile(Some("a")).unwrap_err().to_string();
+        let err = orphan.llm_profile(LlmFeature::Discover, Some("a")).unwrap_err().to_string();
         assert!(err.contains("names provider 'nowhere'"), "{err}");
         let broken = Library::parse(Some("[providers.x]\nprotocol = \"chat-completions\"\nbase_url = \"http://x.test/v1\"\nauth = \"api-key\"\n"), None, [], None);
         assert!(format!("{:#}", broken.unwrap_err()).contains("providers.x: http://x.test/v1"));
@@ -772,8 +843,8 @@ mod tests {
     #[test]
     fn keys_belong_to_one_file() {
         assert!(Library::parse(Some("reader = \"zathura\"\n"), None, [], None).is_err());
-        assert!(Library::parse(None, Some("default_llm = \"claude\"\n"), [], None).is_err());
-        let lib = Library::parse(Some("default_llm = \"claude\"\n"), Some("library = \"~/l\"\nreader = \"zathura\"\n[keys.normal]\nx = \"\"\n"), [], None).unwrap();
+        assert!(Library::parse(None, Some("[llm_defaults]\ndefault = \"claude\"\n"), [], None).is_err());
+        let lib = Library::parse(Some("[llm_defaults]\ndefault = \"claude\"\n"), Some("library = \"~/l\"\nreader = \"zathura\"\n[keys.normal]\nx = \"\"\n"), [], None).unwrap();
         assert_eq!(lib.reader.as_deref(), Some("zathura"));
     }
 

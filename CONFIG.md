@@ -39,15 +39,13 @@ Each device also has its own config, whose `[locations]` may give a location a d
 
 ## LLMs
 
-LLM features use a profile from `yeda.toml`: a provider and a model. `:setup provider` and `:setup llm` add them.
+LLM features use a profile from `yeda.toml`: a provider and a model. `:setup llm` opens Providers, Profiles and Defaults.
 
 A provider is a preset (`anthropic`, `codex`, `opencode-go`, `openrouter`) or set by hand: a `protocol` (`chat-completions`, `responses` or `messages`), a `base_url` and an `auth` (`api-key` or `none`). `codex` signs in with a ChatGPT plan. `:help providers` and [PROVIDERS.md](yeda-core/PROVIDERS.md) show every preset as config; to change one, copy its table under a name of your own and edit it. If a preset breaks, fix your copy and send the working table as a pull request. A provider set by hand can add `headers`, which take `{app}`, `{version}`, `{repository}`, `{install}`, `{session}` (one per command) and `{request}`.
 
-A profile can set `documents` (`file`, or `text` for a model that takes no PDF), `structured_output` (`json-schema`, `json-object` or `prompt`), `reasoning_effort`, `max_output_tokens` and `body`. `:setup llm` tests these by sending a one-page PDF and a schema, and says which option to change when the model cannot read it. Each command ends with the tokens it used, and the cost when the provider reports it.
+A profile can set `documents` (`file`, or `text` for a model that takes no PDF), `structured_output` (`json-schema`, `json-object` or `prompt`), `reasoning_effort`, `max_output_tokens` and `body`. `:setup llm profiles` tests these by sending a one-page PDF and a schema, and says which option to change when the model cannot read it. Each command ends with the tokens it used, and the cost when the provider reports it.
 
 ```toml
-default_llm = "claude"
-
 [providers.claude]
 preset = "anthropic"
 
@@ -64,9 +62,13 @@ model = "claude-opus-5-5"
 provider = "lan"
 model = "qwen3"
 documents = "text"
+
+[llm_defaults]
+default = "claude"
+sync = "none"
 ```
 
-With `:setup sync`, pick an LLM profile to summarize changes in `:sync`'s commit message. This sets `[sync] llm = "<profile>"` in `yeda.toml`. The selected provider receives the staged library diff. The sync window shows the subject and a list grouped by type of change, with counts where available. With `none`, or if the summary fails, the message uses `yeda sync` and file counts. The `yeda sync` CLI never sends the diff to an LLM.
+In `:setup llm defaults`, `default` serves every feature. `discover`, `summarize`, `critic`, `do` and `sync` override it. With `sync` unset, `:sync` uses `default`. The selected provider receives the staged library diff and writes the commit message. With `sync = "none"`, no sync or global default, or a failed summary, the message uses `yeda sync` and file counts. The `yeda sync` CLI never sends the diff to an LLM.
 
 A plan can only use `:add`, `:fetch`, `:summarize`, `:discover`, `:search`, `:cache`, `:extract`, `:cite`, `:table`, `:graph`, `:export`, `:save`, `:tag` and `:sync`. The request, the names of collections, tags, tables and locations, and the titles of the marked (else selected) references go to the LLM server.
 

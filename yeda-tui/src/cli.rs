@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use yeda_core::annotations;
 use yeda_core::browse::{self, Filter, Sort, SortField};
 use yeda_core::clusters::Kind;
-use yeda_core::library::{self, Library, Ref};
+use yeda_core::library::{self, Library, LlmFeature, Ref};
 use yeda_core::search::{self, Searcher};
 use yeda_core::tables;
 
@@ -542,7 +542,7 @@ fn llm_key(b: &yeda_core::llm::Bound) -> Result<Option<String>> {
     let account = yeda_secrets::provider_account(&b.provider, b.url());
     let alias = b.settings.alias.as_deref();
     let mut key = yeda_secrets::get_as(&account, alias)?;
-    anyhow::ensure!(key.is_some() || !b.needs_key(), "no credential stored for provider '{}'; set it in yeda with :setup provider", b.provider);
+    anyhow::ensure!(key.is_some() || !b.needs_key(), "no credential stored for provider '{}'; set it in yeda with :setup llm providers", b.provider);
     ops::renew_credential(b, &mut key, false)?;
     Ok(key)
 }
@@ -554,7 +554,7 @@ fn discover(lib: &Library, a: &Args) -> Result<()> {
         ops::ref_index(lib, k)?;
     }
     anyhow::ensure!(!prompt.trim().is_empty() || !like.is_empty(), "describe what to look for, or name references with --like");
-    let (name, profile) = lib.llm_profile(a.opt("llm"))?;
+    let (name, profile) = lib.llm_profile(LlmFeature::Discover, a.opt("llm"))?;
     let key = llm_key(&profile)?;
     let from: Vec<Ref> = like.iter().filter_map(|k| lib.get(k)).cloned().collect();
     let mut keys = std::collections::HashMap::new();
@@ -609,7 +609,7 @@ fn summarize(lib: &mut Library, dir: &Path, a: &Args) -> Result<()> {
     let keys = keys(lib, &a.pos)?;
     let table_name = ops::table_name(lib, a.opt("table"))?;
     let table = lib.tables[&table_name].clone();
-    let (profile_name, profile) = lib.llm_profile(a.opt("llm"))?;
+    let (profile_name, profile) = lib.llm_profile(LlmFeature::Summarize, a.opt("llm"))?;
     let overwrite = a.flag("overwrite");
     let mut jobs = Vec::new();
     for key in &keys {

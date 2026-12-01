@@ -683,8 +683,8 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
         }
     }
     let what = match form.kind {
-        crate::setup::Kind::Provider => "LLM provider",
-        crate::setup::Kind::Llm => "LLM profile",
+        crate::setup::Kind::Provider => "LLM › Provider",
+        crate::setup::Kind::Llm => "LLM › Profile",
         crate::setup::Kind::Storage => "Storage location",
         crate::setup::Kind::Search => "Saved search",
         crate::setup::Kind::Openalex => "OpenAlex API key",
@@ -696,7 +696,7 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
         crate::setup::Kind::Parallel => "Parallel API key",
         crate::setup::Kind::Firecrawl => "Firecrawl API key",
         crate::setup::Kind::Searxng => "SearXNG",
-        crate::setup::Kind::Sync => "Sync summary",
+        crate::setup::Kind::LlmDefaults => "LLM › Defaults",
     };
     let mut height = fields.len() as u16 + 3 + hint_lines.len() as u16;
     if let Some((intro, url)) = link {
@@ -707,7 +707,7 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
     let footer = if app.edit.is_some() {
         " Enter keep · Tab complete · Esc undo · Ctrl-S save ".into()
     } else {
-        format!(" Enter edit · Ctrl-S {} · dd clear · Esc cancel ", if matches!(form.kind, crate::setup::Kind::Search | crate::setup::Kind::Reference | crate::setup::Kind::Proxy | crate::setup::Kind::Table | crate::setup::Kind::Provider | crate::setup::Kind::Sync) { "save" } else { "test and save" })
+        format!(" Enter edit · Ctrl-S {} · dd clear · Esc cancel ", if matches!(form.kind, crate::setup::Kind::Search | crate::setup::Kind::Reference | crate::setup::Kind::Proxy | crate::setup::Kind::Table | crate::setup::Kind::Provider | crate::setup::Kind::LlmDefaults) { "save" } else { "test and save" })
     };
     let scroll = follow(form.sel, form.sel + 1, area.height.saturating_sub(2) as usize);
     f.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(block(format!(" {what} ·{footer}"), true)), area);
@@ -832,15 +832,23 @@ fn draw_envvars(f: &mut Frame, app: &App, main: Rect) {
 }
 
 fn draw_setup_menu(f: &mut Frame, app: &App, main: Rect) {
-    let width = app.setup_menu.iter().map(|[what, ..]| what.chars().count()).max().unwrap_or(0);
-    let items: Vec<ListItem> = app.setup_menu.iter().map(|[what, now, _]| ListItem::new(Line::from(vec![Span::raw(format!("{what:<width$}  ")), Span::raw(now.clone()).dim()]))).collect();
+    let title = if app.setup_menu_llm { " Setup › LLM · Enter change · Esc back " } else { " Setup · Enter change · Esc close " };
+    let width = app.setup_menu.iter().map(|row| row.what.chars().count()).max().unwrap_or(0);
+    let items = app.setup_menu.iter().map(|row| {
+        let what = Span::raw(format!("{:<width$}  ", row.what));
+        let (what, about) = match row.blocked {
+            Some(reason) => (what.dim(), Span::raw(format!("{} · {reason}", row.about)).dim()),
+            None => (what, Span::raw(row.about).dim()),
+        };
+        ListItem::new(Line::from(vec![what, about]))
+    }).collect();
     let items = striped(items, app.stripe);
     let lines = items.iter().map(ListItem::width).max().unwrap_or(0) as u16;
     let area = popup(main, (lines + 2).clamp(50, main.width.saturating_sub(4)), items.len() as u16 + 2);
     f.render_widget(Clear, area);
     f.render_stateful_widget(
         List::new(items)
-            .block(block(" Setup · Enter change · Esc close ".into(), true))
+            .block(block(title.into(), true))
             .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
         area,
         &mut ListState::default().with_selected(Some(app.setup_menu_sel)),
@@ -852,7 +860,7 @@ fn draw_setup_pick(f: &mut Frame, app: &App, main: Rect) {
 
     let Some(picker) = &app.setup_picker else { return };
     let (default, gutter) = match picker.kind {
-        Kind::Llm => (app.lib.default_llm.as_deref(), "  "),
+        Kind::Llm => (app.lib.llm_defaults.default.as_deref(), "  "),
         Kind::Storage => (app.lib.fulltext.location.as_deref(), "  "),
         _ => (None, ""),
     };
@@ -875,7 +883,7 @@ fn draw_setup_pick(f: &mut Frame, app: &App, main: Rect) {
     let lines = items.iter().map(ListItem::width).max().unwrap_or(0) as u16;
     let hint = match (app.mode, picker.kind) {
         (Mode::Confirm, _) => " y deletes · any other key cancels ",
-        (_, Kind::Llm | Kind::Storage) => " Enter edit · Ctrl-A add · dd delete · / filter · * set default · Esc back ",
+        (_, Kind::Storage) => " Enter edit · Ctrl-A add · dd delete · / filter · * set default · Esc back ",
         _ => " Enter edit · Ctrl-A add · dd delete · / filter · Esc back ",
     };
     let width = (lines + 2).max(hint.chars().count() as u16).min(main.width.saturating_sub(4));
