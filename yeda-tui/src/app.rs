@@ -22,7 +22,7 @@ use yeda_core::library::{self, Library, Pdf, Ref, config_section};
 use yeda_core::graph::{self, Graph};
 use yeda_core::search::{self, FILTER_FIELDS, Searcher};
 use crate::cluster::ClusterView;
-use crate::complete::Completion;
+use crate::complete::{self, Completion, Words};
 use crate::discover::Candidate;
 use crate::setup::{self, SetupForm};
 use crate::table::{self, TableView};
@@ -147,10 +147,8 @@ pub(crate) fn edit_line(buf: &mut String, back: &mut usize, code: KeyCode, ctrl:
     let at = buf.char_indices().nth(len - *back).map_or(buf.len(), |(i, _)| i);
     match code {
         KeyCode::Char('u') if ctrl => buf.replace_range(..at, ""),
-        KeyCode::Char('w') if ctrl => {
-            let keep = buf[..at].trim_end().rfind(' ').map_or(0, |i| i + 1);
-            buf.replace_range(keep..at, "");
-        }
+        KeyCode::Char('w' | 'h') if ctrl => delete_word(buf, at),
+        KeyCode::Backspace if ctrl => delete_word(buf, at),
         KeyCode::Char('a') if ctrl => *back = len,
         KeyCode::Char('e') if ctrl => *back = 0,
         KeyCode::Char(_) if ctrl => {}
@@ -173,6 +171,11 @@ pub(crate) fn edit_line(buf: &mut String, back: &mut usize, code: KeyCode, ctrl:
         _ => return false,
     }
     true
+}
+
+fn delete_word(buf: &mut String, at: usize) {
+    let keep = buf[..at].trim_end().rfind(' ').map_or(0, |i| i + 1);
+    buf.replace_range(keep..at, "");
 }
 
 /// `s` without one pair of surrounding quotes, as a path copied from a shell has.
@@ -391,6 +394,8 @@ struct SecretLookup {
     rx: Receiver<Result<Option<String>, String>>,
 }
 
+const COLOR_NAMES: [&str; 16] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "gray", "darkgray", "lightred", "lightgreen", "lightyellow", "lightblue", "lightmagenta", "lightcyan", "white"];
+
 pub const SECRET_WAIT: &str = "waiting for the secret store (unlock it if it asks)…";
 const SAVING: &str = "saving to the secret store…";
 
@@ -476,9 +481,16 @@ pub struct Chooser {
     /// The tags shared by all targets, with staged additions and removals.
     pub tags: Vec<String>,
     initial: Vec<String>,
-    pub options: Vec<(String, Pick)>,
+    pub options: Vec<ChooserOption>,
     pub sel: usize,
     pub typing: Option<Typing>,
+}
+
+/// One row of the chooser, with the characters the filter matched in its label.
+pub struct ChooserOption {
+    pub label: String,
+    pub pick: Pick,
+    pub hits: Vec<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -487,6 +499,7 @@ pub enum Typing { Filter, Name }
 pub struct SetupOption {
     pub name: String,
     pub detail: String,
+    pub hits: Vec<u32>,
 }
 
 pub struct SetupPicker {
@@ -532,7 +545,7 @@ pub struct App {
     pub report_copied: bool,
     clipboard: Option<arboard::Clipboard>,
     pub lib: Library,
-    searcher: Searcher,
+    pub(crate) searcher: Searcher,
     /// PDFs whose text `searcher` has, or is being extracted.
     text_indexed: HashSet<PathBuf>,
     text_job: Option<TextJob>,
@@ -546,6 +559,8 @@ pub struct App {
     pub side_query: String,
     pub side_visible: Vec<usize>,
     pub side_sel: usize,
+    /// The `side_visible` position each row of the library column's last frame stands for; gaps stand for the item above.
+    pub side_row_item: Vec<usize>,
     pub visible: Vec<usize>,
     pub sel: usize,
     pub page: usize,
@@ -718,6 +733,7 @@ impl App {
             input: String::new(),
             pane: Pane::List,
             side_sel: 0,
+            side_row_item: Vec::new(),
             visible: Vec::new(),
             sel: 0,
             page: 10,
@@ -1435,25 +1451,36 @@ impl App {
         }
     }
 
-    /// Tab: the first candidate for the last word, then the next; shift-Tab goes back. A single
-    /// candidate is taken, with a space for the next word.
+    /// Tab in a text box: completes it from what the box can hold; shift-Tab goes back.
     fn complete(&mut self, back: bool) {
-        match &mut self.completion {
-            Some(c) => c.step(back),
-            None => {
-                let Some(mut c) = Completion::new(&self.lib, &self.input) else { return };
-                if back {
-                    c.step(true);
-                }
-                self.completion = Some(c);
-            }
+        let made = if self.completion.is_none() { self.completion_for(self.mode) } else { None };
+        let Some(line) = complete::tab(&mut self.completion, back, || made) else { return };
+        let single = self.completion.is_none();
+        let buf = match self.mode {
+            Mode::Search => &mut self.query,
+            Mode::SideSearch => &mut self.side_query,
+            _ => &mut self.input,
+        };
+        *buf = line;
+        if single && self.mode == Mode::Prompt(Prompt::Command) {
+            buf.push(' ');
         }
-        let Some(c) = &self.completion else { return };
         self.cursor_back = 0;
-        self.input = c.line();
-        if c.candidates.len() == 1 {
-            self.input.push(' ');
-            self.completion = None;
+    }
+
+    fn completion_for(&self, mode: Mode) -> Option<Completion> {
+        let table = self.table.as_ref();
+        match mode {
+            Mode::Prompt(Prompt::Command) => Completion::new(&self.lib, &self.input),
+            Mode::Search => Completion::of(&Words::search(&self.lib), &self.query),
+            Mode::SideSearch => Completion::of(&Words::search(&self.lib), &self.side_query),
+            Mode::Prompt(Prompt::TagColor) => Completion::of(&Words::Whole(COLOR_NAMES.map(String::from).to_vec()), &self.input),
+            Mode::Prompt(Prompt::TableSearch) => Completion::of(&Words::Last(table?.words(&self.lib)), &self.input),
+            Mode::Prompt(Prompt::TableFilter) => {
+                let t = table?;
+                Completion::of(&Words::Whole(t.column_values(&self.lib, t.col)), &self.input)
+            }
+            _ => None,
         }
     }
 
@@ -1545,8 +1572,10 @@ impl App {
         if mode == Mode::Prompt(Prompt::Command) && matches!(k.code, KeyCode::Up | KeyCode::Down) {
             return self.recall(k.code == KeyCode::Up);
         }
-        if mode == Mode::Prompt(Prompt::Command) && matches!(k.code, KeyCode::Tab | KeyCode::BackTab) {
-            return self.complete(k.code == KeyCode::BackTab);
+        let completes = matches!(mode, Mode::Search | Mode::SideSearch | Mode::Prompt(Prompt::Command | Prompt::TagColor | Prompt::TableSearch | Prompt::TableFilter));
+        if completes && matches!(k.code, KeyCode::Tab | KeyCode::BackTab) {
+            self.complete(k.code == KeyCode::BackTab);
+            return self.live_filter(mode, true);
         }
         self.completion = None;
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
@@ -1594,16 +1623,21 @@ impl App {
             }
             _ => {}
         }
+        self.live_filter(mode, self.mode == mode || k.code == KeyCode::Esc);
+    }
+
+    /// Applies what a search box holds to the list it filters, as typed.
+    fn live_filter(&mut self, mode: Mode, keep: bool) {
         match mode {
             Mode::Search => self.refilter(),
             Mode::SideSearch => self.refilter_sidebar(true),
-            Mode::Prompt(Prompt::TableSearch) if self.mode == mode || k.code == KeyCode::Esc => {
+            Mode::Prompt(Prompt::TableSearch) if keep => {
                 if let Some(t) = &mut self.table {
                     t.query = self.input.clone();
                     t.row = 0;
                 }
             }
-            Mode::Prompt(Prompt::TableFilter) if self.mode == mode || k.code == KeyCode::Esc => {
+            Mode::Prompt(Prompt::TableFilter) if keep => {
                 if let Some(t) = &mut self.table {
                     let col = t.col;
                     t.filters.retain(|(c, _)| *c != col);
@@ -1787,7 +1821,14 @@ impl App {
                 let kind = if choice == setup::Choice::SyncProfiles { field::Kind::Pick } else { field::Kind::Free };
                 Edit::new(&form.values[i], kind, options, at_start)
             }
-            None => Edit::new(&form.values[i], field::Kind::Text, Vec::new(), at_start),
+            None => {
+                let edit = Edit::new(&form.values[i], field::Kind::Text, Vec::new(), at_start);
+                match form.fields()[i].0.as_str() {
+                    "Path" => edit.completing(Words::Path),
+                    "Query" => edit.completing(Words::search(&self.lib)),
+                    _ => edit,
+                }
+            }
         };
         if choice == Some(setup::Choice::Models) {
             edit.note.clone_from(&self.model_note);
@@ -2133,12 +2174,19 @@ impl App {
     fn refresh_setup_picker(&mut self) {
         let Some(picker) = &mut self.setup_picker else { return };
         let query = self.input.trim();
-        let mut scored: Vec<(u32, (String, String))> = setup::entries(picker.kind, &self.lib)
+        let mut scored: Vec<(u32, (String, String), Vec<u32>)> = setup::entries(picker.kind, &self.lib)
             .into_iter()
-            .filter_map(|e| if query.is_empty() { Some((0, e)) } else { self.searcher.score(query, &e.0).map(|s| (s, e)) })
+            .filter_map(|e| {
+                if query.is_empty() {
+                    return Some((0, e, Vec::new()));
+                }
+                let score = self.searcher.score(query, &e.0)?;
+                let hits = self.searcher.indices(query, &e.0).unwrap_or_default();
+                Some((score, e, hits))
+            })
             .collect();
-        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-        picker.options = scored.into_iter().map(|(_, (name, detail))| SetupOption { name, detail }).collect();
+        scored.sort_by_key(|(score, ..)| std::cmp::Reverse(*score));
+        picker.options = scored.into_iter().map(|(_, (name, detail), hits)| SetupOption { name, detail, hits }).collect();
         picker.sel = picker.sel.min(picker.options.len().saturating_sub(1));
     }
 
@@ -2164,7 +2212,10 @@ impl App {
                 return;
             }
             match k.code {
-                KeyCode::Enter => picker.typing = false,
+                KeyCode::Enter => {
+                    picker.typing = false;
+                    self.open_selected_setup_entry();
+                }
                 KeyCode::Esc => {
                     picker.typing = false;
                     self.input.clear();
@@ -2205,17 +2256,7 @@ impl App {
                 self.confirming = Some(("setup-delete".into(), option.name.clone()));
                 self.mode = Mode::Confirm;
             }
-            Nav::Open { .. } => {
-                let Some(option) = picker.options.get(picker.sel) else { return };
-                let kind = picker.kind;
-                if kind == setup::Kind::Proxy && yeda_core::fulltext::proxy_preset(&option.name).is_some() {
-                    self.status = format!("{} is a preset and cannot be edited; dd removes it", option.name);
-                    return;
-                }
-                self.setup = Some(SetupForm::new(kind, &option.name, &self.lib));
-                self.mode = Mode::Setup;
-                self.input.clear();
-            }
+            Nav::Open { .. } => self.open_selected_setup_entry(),
             Nav::Add => {
                 self.setup = Some(SetupForm::new(picker.kind, "", &self.lib));
                 self.mode = Mode::Setup;
@@ -2223,6 +2264,19 @@ impl App {
             }
             _ => picker.sel = nav::step(picker.sel, n, &nav, self.page),
         }
+    }
+
+    fn open_selected_setup_entry(&mut self) {
+        let Some(picker) = &self.setup_picker else { return };
+        let Some(option) = picker.options.get(picker.sel) else { return };
+        let kind = picker.kind;
+        if kind == setup::Kind::Proxy && yeda_core::fulltext::proxy_preset(&option.name).is_some() {
+            self.status = format!("{} is a preset and cannot be edited; dd removes it", option.name);
+            return;
+        }
+        self.setup = Some(SetupForm::new(kind, &option.name, &self.lib));
+        self.mode = Mode::Setup;
+        self.input.clear();
     }
 
     fn delete_setup_entry(&mut self, name: &str) {
@@ -2614,7 +2668,15 @@ impl App {
             }
             None => (field::Kind::Text, Vec::new()),
         };
-        self.edit = Some(Edit::new(&form.values[form.sel], kind, options, at_start));
+        let words = if kind == field::Kind::Text { Some(Words::search(&self.lib)) } else { None };
+        let value = &form.values[form.sel];
+        let or = kind == field::Kind::Segments && !at_start && !value.trim().is_empty() && !value.trim_end().ends_with('|');
+        let value = if or { format!("{}|", value.trim_end()) } else { value.clone() };
+        let edit = Edit::new(&value, kind, options, at_start);
+        self.edit = Some(match words {
+            Some(words) => edit.completing(words),
+            None => edit,
+        });
     }
 
     fn filter_key(&mut self, k: KeyEvent) {
@@ -2626,7 +2688,7 @@ impl App {
             let save = matches!(&done, Done::Save(_));
             match done {
                 Done::Commit(value) | Done::Save(value) => {
-                    form.values[i] = value;
+                    form.values[i] = if i < FILTER_FIELDS.len() { value.trim_end_matches(|c: char| c == '|' || c.is_whitespace()).to_owned() } else { value };
                     self.edit = None;
                     if save { self.apply_filter(); }
                 }
@@ -2875,30 +2937,36 @@ impl App {
                 _ => {}
             }
         }
-        let mut scored: Vec<(u32, &String)> = candidates
+        let mut scored: Vec<(u32, &String, Vec<u32>)> = candidates
             .iter()
-            .filter_map(|t| if query.is_empty() { Some((0, t)) } else { self.searcher.score(query, t).map(|s| (s, t)) })
+            .filter_map(|t| {
+                if query.is_empty() {
+                    return Some((0, t, Vec::new()));
+                }
+                let score = self.searcher.score(query, t)?;
+                Some((score, t, self.searcher.indices(query, t).unwrap_or_default()))
+            })
             .collect();
         scored.sort_by_key(|s| std::cmp::Reverse(s.0));
         c.options = scored
             .into_iter()
-            .map(|(_, t)| {
+            .map(|(_, t, hits)| {
                 let mark = match c.kind {
                     PickKind::Tags if c.tags.contains(t) => "✓ ",
                     PickKind::Move | PickKind::AddTo if current_coll.as_ref() == Some(t) => "• ",
                     _ => "  ",
                 };
-                (format!("{mark}{t}"), Pick::Existing(t.clone()))
+                ChooserOption { label: format!("{mark}{t}"), pick: Pick::Existing(t.clone()), hits: hits.into_iter().map(|h| h + 2).collect() }
             })
             .collect();
         if c.kind == PickKind::Move && current_coll.is_some() {
-            c.options.push(("— remove from its collection".into(), Pick::Unfile));
+            c.options.push(ChooserOption { label: "— remove from its collection".into(), pick: Pick::Unfile, hits: Vec::new() });
         }
         if c.kind == PickKind::AddTo {
-            c.options.push(("— no collection".into(), Pick::Unfile));
+            c.options.push(ChooserOption { label: "— no collection".into(), pick: Pick::Unfile, hits: Vec::new() });
         }
         c.sel = match (c.kind, &current_coll) {
-            (PickKind::Move | PickKind::AddTo, Some(p)) if query.is_empty() => c.options.iter().position(|(_, o)| matches!(o, Pick::Existing(name) if name == p)).unwrap_or(0),
+            (PickKind::Move | PickKind::AddTo, Some(p)) if query.is_empty() => c.options.iter().position(|o| matches!(&o.pick, Pick::Existing(name) if name == p)).unwrap_or(0),
             _ => 0,
         };
     }
@@ -2927,9 +2995,16 @@ impl App {
                         self.choose(pick);
                     }
                 }
-                KeyCode::Enter => c.typing = None,
+                KeyCode::Enter => {
+                    c.typing = None;
+                    if let Some(pick) = c.options.get(c.sel).map(|o| o.pick.clone()) {
+                        self.input.clear();
+                        self.cursor_back = 0;
+                        self.choose(pick);
+                    }
+                }
                 KeyCode::Tab if typing == Typing::Filter && !ctrl && !k.modifiers.contains(KeyModifiers::SHIFT) => {
-                    if let Some((_, Pick::Existing(name))) = c.options.get(c.sel) {
+                    if let Some(ChooserOption { pick: Pick::Existing(name), .. }) = c.options.get(c.sel) {
                         self.input.clone_from(name);
                         self.cursor_back = 0;
                         self.refresh_options();
@@ -2964,7 +3039,7 @@ impl App {
             }
             Nav::Save if c.kind == PickKind::Tags => self.close_chooser(),
             Nav::Open { .. } => {
-                if let Some(pick) = c.options.get(c.sel).map(|(_, pick)| pick.clone()) {
+                if let Some(pick) = c.options.get(c.sel).map(|o| o.pick.clone()) {
                     self.choose(pick);
                 }
             }
@@ -4888,7 +4963,9 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.pane = pane;
                 if let Some(offset) = offset {
-                    self.move_to(offset + (m.row - area.y) as usize);
+                    let row = offset + (m.row - area.y) as usize;
+                    let at = if pane == Pane::Sidebar { self.side_row_item.get(row).copied().unwrap_or(self.side_visible.len() - 1) } else { row };
+                    self.move_to(at);
                 }
             }
             MouseEventKind::ScrollDown => {
@@ -5497,6 +5574,16 @@ mod tests {
     }
 
     #[test]
+    fn tab_in_the_search_box_completes_a_field_name() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent};
+        let mut app = plain_app();
+        for code in [KeyCode::Char('/'), KeyCode::Char('a'), KeyCode::Char('u'), KeyCode::Tab] {
+            app.on_key(KeyEvent::from(code));
+        }
+        assert_eq!(app.query, "author:");
+    }
+
+    #[test]
     fn a_secret_read_leaves_the_event_loop_free_and_then_asks() {
         let mut app = plain_app();
         assert!(app.secret("provider:test:https://example.test", "API key", super::Retry::Command("help".into())).is_none());
@@ -5990,6 +6077,19 @@ mod tests {
     }
 
     #[test]
+    fn enter_while_filtering_a_picker_takes_the_highlighted_entry() {
+        let providers = "[providers.alpha]\nprotocol = \"chat-completions\"\nbase_url = \"https://a.example\"\nauth = \"none\"\n[providers.beta]\nprotocol = \"chat-completions\"\nbase_url = \"https://b.example\"\nauth = \"none\"\n";
+        let lib = yeda_core::library::Library::parse(Some(providers), None, [], None).unwrap();
+        let mut app = super::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
+        app.submit(super::Prompt::Command, "setup provider");
+        for key in "/bet".chars().map(KeyCode::Char).chain([KeyCode::Enter]) {
+            app.on_key(key.into());
+        }
+        assert!(app.mode == super::Mode::Setup);
+        assert_eq!(app.setup.as_ref().unwrap().values[0], "beta");
+    }
+
+    #[test]
     fn setup_pickers_draw_a_yellow_star_beside_the_default() {
         let cfg = r#"default_llm = "primary"
 [providers.p]
@@ -6231,6 +6331,21 @@ columns = ["group"]
         app.on_key(KeyCode::Char('n').into());
         assert!(app.mode == super::Mode::Secrets);
         assert_eq!(app.status, "cancelled");
+    }
+
+    #[test]
+    fn reopening_a_filled_filter_field_starts_a_new_alternative() {
+        let refs = [("a".into(), "title = \"A\"\nauthors = [\"Smith, Jane\"]\n".into())];
+        let lib = yeda_core::library::Library::parse(None, None, refs, None).unwrap();
+        let mut app = super::App::new("/tmp".into(), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
+        let mut values = vec![String::new(); 9];
+        values[0] = "smith".into();
+        app.form = Some(super::FilterForm { values, sel: 0, other: Vec::new() });
+        app.mode = super::Mode::Filter;
+        app.on_key(KeyCode::Enter.into());
+        assert_eq!(app.edit.as_ref().unwrap().buf, "smith|");
+        app.on_key(KeyCode::Enter.into());
+        assert_eq!(app.form.as_ref().unwrap().values[0], "smith", "an empty alternative is dropped");
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use crate::complete::Words;
 use crate::field::{Done, Edit, Kind, Opt};
 use crate::nav::{self, Nav};
 use crate::ui::{cut, draw_options, editing_spans, wrapped};
@@ -150,7 +151,10 @@ impl Form {
                 let options = ["yes", "no"].into_iter().map(|s| Opt { label: s.into(), value: s.into() }).collect();
                 Edit::new(if self.make_default { "yes" } else { "no" }, Kind::Pick, options, at_start)
             }
-            _ => Edit::new(&self.values[self.sel], Kind::Text, Vec::new(), at_start),
+            f => {
+                let edit = Edit::new(&self.values[self.sel], Kind::Text, Vec::new(), at_start);
+                if matches!(f, F::Zotero | F::Library | F::Folder) && (f != F::Folder || self.dests()[self.dest].0 == Dest::Folder) { edit.completing(Words::Path) } else { edit }
+            }
         });
     }
 

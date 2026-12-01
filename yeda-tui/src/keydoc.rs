@@ -117,9 +117,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
 pub const TEXT_KEYS: &[(&str, &str)] = &[
     ("Left Right Home End", "move the cursor (Ctrl-A Ctrl-E: start / end)"),
     ("Backspace Delete", "delete before / at the cursor"),
-    ("Ctrl-W Ctrl-U", "delete the word / everything before the cursor"),
+    ("Ctrl-W Ctrl-Backspace", "delete the word before the cursor"),
+    ("Ctrl-U", "delete everything before the cursor"),
     ("Ctrl-G", "edit text in $EDITOR (never a masked field; on the command line also Ctrl-X Ctrl-E)"),
-    ("Tab Shift-Tab", "on the command line: complete the last word"),
+    ("Tab Shift-Tab", "in the command line and other text boxes: complete the last word"),
     ("Up Down", "on the command line: earlier / later commands"),
     ("Ctrl-R", "on the command line: past commands containing what is typed (:history)"),
 ];
@@ -136,14 +137,16 @@ pub const MODAL_KEYS: &[(&str, &str)] = &[
     ("Esc / q (browse)", "close without saving; clear a list filter first"),
     ("Tab / Shift-Tab (browse)", "no action; other letters and digits do not edit a field"),
     ("typing (edit)", "edit text and fuzzy-filter the field's options"),
-    ("Up / Down, Ctrl-P / Ctrl-N (edit)", "move through options"),
-    ("Tab (edit)", "complete to the highlighted or first option; in Filter, after the last |"),
-    ("Enter (edit)", "keep the highlighted option or typed text; option-only fields pick the first match if none is highlighted"),
+    ("Up / Down, Ctrl-P / Ctrl-N (edit)", "move the highlight; Up from the first match goes back to the typed text (free-text fields)"),
+    ("Ctrl-D / Ctrl-U, PageDown / PageUp (edit)", "move the highlight half a page while options are shown"),
+    ("Tab (edit)", "complete the box: the highlighted option, else words, field values, colors or folders it can hold; Tab again cycles, Shift-Tab goes back"),
+    ("Enter (edit)", "take the highlighted option (the first match once you type); with no match keep the typed text, or stay open in option-only fields"),
     ("Ctrl-S (edit)", "keep the edit and save or apply the form"),
     ("Esc (edit)", "drop the edit and keep the old value"),
 ];
 
 pub const NOTES: &[(&str, &str)] = &[
+    ("¶", "before a title in the list: a text: term found its words in the paper's PDF text"),
     ("mouse", "a click selects and focuses; the wheel moves the selection, or scrolls the graph"),
     ("narrow", "below 120 columns the right column is hidden, below 80 the library column too"),
     ("--name value", "an option, anywhere in a command (also --name=value; put a value with spaces in \"double quotes\"); -- ends options, so the rest is text"),
