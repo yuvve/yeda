@@ -1,7 +1,8 @@
 use crate::table;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::field;
 use yeda_core::clusters::Kind;
-use crate::app::{App, GraphTab, GUIDE, HelpPage, Mode, Pane, PickKind, Prompt, RightView, Typing};
+use crate::app::{App, Chooser, GraphTab, GUIDE, HelpPage, Mode, Pane, PickKind, Prompt, RightView, Typing};
 use crate::keydoc;
 use crate::keys::{self, Keymap};
 use yeda_core::browse::SortField;
@@ -361,80 +362,70 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         );
     }
 
-    let status = match app.mode {
-        Mode::Search => format!("/{}", app.query),
-        Mode::SideSearch => format!("library /{}", app.side_query),
-        Mode::Prompt(Prompt::TagColor) => format!("color for #{} (#rrggbb or name, empty removes): {}", app.current_filter().name(), app.input),
-        Mode::Pick => app.chooser.as_ref().map_or_else(String::new, |c| {
-            if c.typing == Some(Typing::Name) {
-                let what = if c.kind == PickKind::Tags { "tag" } else { "collection" };
-                return format!("new {what}: {}", app.input);
-            }
-            let mut prefix = match c.kind {
-                PickKind::Tags => format!("tags: {}", c.tags.iter().map(|t| format!("[{t}]")).collect::<Vec<_>>().join(" ")),
-                PickKind::Move => "move to collection".into(),
-                PickKind::AddTo => "add to collection".into(),
-            };
-            if c.typing == Some(Typing::Filter) || !app.input.is_empty() {
-                prefix.push_str(" /");
-                prefix.push_str(&app.input);
-            }
-            prefix
-        }),
-        Mode::SetupPick if app.status.is_empty() => app.setup_picker.as_ref().map_or_else(String::new, |p| {
-            let kind = crate::setup::kind_name(p.kind);
-            if p.typing || !app.input.is_empty() { format!("{kind} /{}", app.input) } else { kind.into() }
-        }),
-        Mode::Prompt(Prompt::Command) => format!(":{}", app.input),
-        Mode::Prompt(Prompt::TableSearch) => format!("table /{}", app.input),
-        Mode::Prompt(Prompt::TableFilter) => {
-            let column = app.table.as_ref().and_then(|t| table::columns(&app.lib, &t.name).into_iter().nth(t.col)).map(|c| c.name).unwrap_or_default();
-            format!("{column} (!x: not x, \"\": empty): {}", app.input)
-        }
-        Mode::Prompt(Prompt::Add) => format!("add DOIs / arXiv IDs / ISBNs: {}", app.input.replace('\n', "  ")),
-        Mode::Prompt(Prompt::Secret) => format!(
-            "secret for {} (Enter on empty cancels): {}",
-            app.asking.as_ref().map_or("", |p| p.label.as_str()),
-            "•".repeat(app.input.chars().count())
-        ),
-        _ if !app.status.is_empty() => app.status.clone(),
-        _ => focused_search(app),
+    let prompt = prompt_parts(app);
+    let status = match &prompt {
+        Some((prefix, typed)) => format!("{prefix}{typed}"),
+        None => match app.mode {
+            Mode::Pick => app.chooser.as_ref().map_or_else(String::new, |c| {
+                let mut label = chooser_label(c);
+                if !app.input.is_empty() {
+                    label.push_str(" /");
+                    label.push_str(&app.input);
+                }
+                label
+            }),
+            Mode::SetupPick if app.status.is_empty() => app.setup_picker.as_ref().map_or_else(String::new, |p| {
+                let kind = crate::setup::kind_name(p.kind);
+                if app.input.is_empty() { kind.into() } else { format!("{kind} /{}", app.input) }
+            }),
+            _ if !app.status.is_empty() => app.status.clone(),
+            _ => focused_search(app),
+        },
     };
-    match &app.completion {
-        Some(c) if app.mode == Mode::Prompt(Prompt::Command) => {
-            let mut spans = vec![Span::raw(status.clone()), Span::raw("   ")];
-            // A few earlier candidates stay in view for context.
-            for (i, candidate) in c.candidates.iter().enumerate().skip(c.at.saturating_sub(3)) {
-                let span = Span::raw(candidate.clone());
-                spans.push(if i == c.at { span.reversed() } else { span.dim() });
-                spans.push(Span::raw(" "));
-            }
-            f.render_widget(Paragraph::new(Line::from(spans)), bar);
-        }
-        _ => f.render_widget(Paragraph::new(status.clone()), bar),
-    }
     let busy = app.busy();
-    if !busy.is_empty() {
+    let spinner = (!busy.is_empty()).then(|| {
         const FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
         let tick = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() / 200;
-        let spinner = format!(" {} {} ", FRAMES[tick as usize % FRAMES.len()], busy.join(", "));
-        let width = (Line::from(spinner.as_str()).width() as u16).min(bar.width);
-        f.render_widget(Paragraph::new(spinner).dim(), Rect { x: bar.right() - width, width, ..bar });
+        format!(" {} {} ", FRAMES[tick as usize % FRAMES.len()], busy.join(", "))
+    });
+    let spinner_width = spinner.as_deref().map_or(0, |s| s.width()).min(bar.width as usize);
+    match &prompt {
+        Some((prefix, typed)) => {
+            let total = (bar.width as usize).saturating_sub(spinner_width);
+            let floor = total.min(10);
+            let prefix = cut_left(prefix, total - floor);
+            let prefix_width = prefix.width();
+            let chars: Vec<char> = typed.chars().collect();
+            let cursor = chars.len() - app.cursor_back.min(chars.len());
+            let (start, end) = window(&chars, cursor, (total - prefix_width).max(floor));
+            let mut spans = vec![Span::raw(prefix)];
+            if start > 0 {
+                spans.push(Span::raw("‹").dim());
+            }
+            spans.push(Span::raw(chars[start..end].iter().collect::<String>()));
+            if end < chars.len() {
+                spans.push(Span::raw("›").dim());
+            }
+            if let Some(c) = &app.completion
+                && app.mode == Mode::Prompt(Prompt::Command)
+            {
+                spans.push(Span::raw("   "));
+                // A few earlier candidates stay in view for context.
+                for (i, candidate) in c.candidates.iter().enumerate().skip(c.at.saturating_sub(3)) {
+                    let span = Span::raw(candidate.clone());
+                    spans.push(if i == c.at { span.reversed() } else { span.dim() });
+                    spans.push(Span::raw(" "));
+                }
+            }
+            f.render_widget(Paragraph::new(Line::from(spans)), bar);
+            let x = prefix_width + usize::from(start > 0) + chars[start..cursor].iter().map(|&c| cells(c)).sum::<usize>();
+            f.set_cursor_position(Position { x: bar.x + (x as u16).min(bar.width.saturating_sub(1)), y: bar.y });
+        }
+        None => f.render_widget(Paragraph::new(status), bar),
     }
-    let typed = match app.mode {
-        Mode::Search => Some(&app.query),
-        Mode::SideSearch => Some(&app.side_query),
-        Mode::Prompt(Prompt::Secret | Prompt::Add) => None,
-        Mode::Prompt(_) => Some(&app.input),
-        Mode::Pick if app.chooser.as_ref().is_some_and(|c| c.typing.is_some()) => Some(&app.input),
-        Mode::SetupPick if app.status.is_empty() && app.setup_picker.as_ref().is_some_and(|p| p.typing) => Some(&app.input),
-        _ => None,
-    };
-    if let Some(typed) = typed {
-        let back = app.cursor_back.min(typed.chars().count());
-        let after: String = typed.chars().skip(typed.chars().count() - back).collect();
-        let x = Line::from(status).width().saturating_sub(Line::from(after).width()) as u16;
-        f.set_cursor_position(Position { x: bar.x + x.min(bar.width.saturating_sub(1)), y: bar.y });
+    if let Some(spinner) = spinner {
+        let width = spinner_width as u16;
+        f.render_widget(Paragraph::new(spinner).dim(), Rect { x: bar.right() - width, width, ..bar });
     }
     let anchor = if list.is_empty() { main } else { list };
     if let Some(c) = &app.chooser {
@@ -489,6 +480,7 @@ fn popup(area: Rect, width: u16, height: u16) -> Rect {
 
 fn draw_filter(f: &mut Frame, app: &App, main: Rect) {
     let Some(form) = &app.form else { return };
+    let value_width = (main.width.min(76) as usize).saturating_sub(2 + 12);
     let labels = FILTER_FIELDS.iter().map(|(_, label)| *label).chain(["Text"]);
     let lines: Vec<Line> = labels
         .zip(&form.values)
@@ -497,9 +489,9 @@ fn draw_filter(f: &mut Frame, app: &App, main: Rect) {
             let edit = app.edit.as_ref().filter(|_| i == form.sel);
             let mut spans = vec![Span::raw(format!("{label:>10}  ")).bold()];
             if let Some(edit) = edit {
-                spans.extend(editing_spans(edit, false));
+                spans.extend(editing_spans(edit, false, value_width));
             } else {
-                spans.push(Span::raw(value.clone()));
+                spans.push(Span::raw(cut(value, value_width.saturating_sub(2))));
                 if i < FILTER_FIELDS.len() { spans.push(Span::raw(" ▾").dim()); }
             }
             let line = Line::from(spans);
@@ -507,10 +499,11 @@ fn draw_filter(f: &mut Frame, app: &App, main: Rect) {
         })
         .collect();
     let area = popup(main, 76, FILTER_FIELDS.len() as u16 + 3);
+    let scroll = follow(form.sel, form.sel + 1, area.height.saturating_sub(2) as usize);
     f.render_widget(Clear, area);
-    f.render_widget(Paragraph::new(lines).block(block(" Filter · Enter edit · Ctrl-S apply · dd clear · Ctrl-X clear all · Esc ".into(), true)), area);
+    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(block(" Filter · Enter edit · Ctrl-S apply · dd clear · Ctrl-X clear all · Esc ".into(), true)), area);
     if let Some(edit) = &app.edit {
-        let y = area.y.saturating_add(1 + form.sel as u16);
+        let y = (area.y + 1).saturating_add(form.sel as u16 - scroll);
         let x = area.x.saturating_add(13);
         if y < area.bottom().saturating_sub(1) {
             draw_options(f, edit, Rect::new(x, y, area.right().saturating_sub(x + 1), 1), main);
@@ -525,6 +518,7 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
     let Some(form) = &app.setup else { return };
     let fields = form.fields();
     let w = fields.iter().map(|(label, _)| label.chars().count()).max().unwrap_or(0).max(10);
+    let value_width = (main.width.min(76) as usize).saturating_sub(2 + w + 2);
     let mut lines: Vec<Line> = fields
         .iter()
         .zip(&form.values)
@@ -533,9 +527,9 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
             let edit = app.edit.as_ref().filter(|_| i == form.sel);
             let mut spans = vec![Span::raw(format!("{label:>w$}  ")).bold()];
             if let Some(edit) = edit {
-                spans.extend(editing_spans(edit, form.masked(i)));
+                spans.extend(editing_spans(edit, form.masked(i), value_width));
             } else {
-                spans.push(Span::raw(if form.masked(i) { "•".repeat(value.chars().count()) } else { value.clone() }));
+                spans.push(Span::raw(cut(&if form.masked(i) { "•".repeat(value.chars().count()) } else { value.clone() }, value_width.saturating_sub(2))));
                 if form.choice(i).is_some() && !form.locked(i) {
                     spans.push(Span::raw(" ▾").dim());
                 }
@@ -598,9 +592,10 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
     } else {
         format!(" Enter edit · Ctrl-S {} · dd clear · Esc cancel ", if matches!(form.kind, crate::setup::Kind::Search | crate::setup::Kind::Reference | crate::setup::Kind::Proxy | crate::setup::Kind::Table | crate::setup::Kind::Provider | crate::setup::Kind::Sync) { "save" } else { "test and save" })
     };
-    f.render_widget(Paragraph::new(lines).block(block(format!(" {what} ·{footer}"), true)), area);
+    let scroll = follow(form.sel, form.sel + 1, area.height.saturating_sub(2) as usize);
+    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(block(format!(" {what} ·{footer}"), true)), area);
     if let Some(edit) = &app.edit {
-        let row_y = area.y.saturating_add(1 + form.sel as u16);
+        let row_y = (area.y + 1).saturating_add(form.sel as u16 - scroll);
         let left = area.x.saturating_add(w as u16 + 3);
         if row_y < area.bottom().saturating_sub(1) {
             let row = Rect::new(left, row_y, area.right().saturating_sub(left + 1), 1);
@@ -612,7 +607,7 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
 /// ✓ found in OpenAlex, ◎ already in the library.
 fn draw_found(f: &mut Frame, app: &App, main: Rect) {
     let area = popup(main, main.width.saturating_sub(4).min(120), main.height.saturating_sub(2));
-    let width = area.width.saturating_sub(10) as usize;
+    let inner_width = area.width.saturating_sub(2) as usize;
     let items: Vec<ListItem> = app
         .found
         .iter()
@@ -621,27 +616,37 @@ fn draw_found(f: &mut Frame, app: &App, main: Rect) {
             let marked = if app.found_marked.contains(&i) { Span::styled("▌", Style::new().fg(Color::Yellow)) } else { Span::raw(" ") };
             let mark = if app.found_in_library(c) { "◎" } else { "✓" };
             let year = c.found.year.or(c.work.as_ref().and_then(|w| w.year)).map(|y| y.to_string()).unwrap_or_default();
-            let head = Line::from(vec![marked, Span::raw(format!("{mark} {year:4}  {:<16.16} {}", c.authors(), c.title()))]);
-            let why: String = c.found.why.chars().take(width).collect();
-            ListItem::new(vec![head, Line::raw(format!("         {why}")).dim()])
+            let prefix = format!("{mark} {year:4}  {:<16.16} ", c.authors());
+            let indent = 1 + prefix.chars().count();
+            let title = wrapped(c.title(), inner_width.saturating_sub(indent).max(10));
+            let mut lines: Vec<Line> = title
+                .into_iter()
+                .enumerate()
+                .map(|(n, line)| if n == 0 { Line::from(vec![marked.clone(), Span::raw(format!("{prefix}{line}"))]) } else { Line::raw(format!("{:indent$}{line}", "")) })
+                .collect();
+            lines.extend(wrapped(&c.found.why, inner_width.saturating_sub(9).max(10)).into_iter().map(|line| Line::raw(format!("         {line}")).dim()));
+            ListItem::new(lines)
         })
         .collect();
     let marked = match app.found_marked.len() {
         0 => String::new(),
         n => format!("{n} marked · "),
     };
-    let mut frame = block(format!(" Found · {marked}✓ in OpenAlex · ◎ in library · v mark · Ctrl-A add · o open · q close "), true);
-    if let Some(note) = &app.found_note {
-        frame = frame.title_bottom(Line::styled(format!(" {note} "), Style::new().fg(Color::Yellow)));
-    }
+    let frame = block(format!(" Found · {marked}✓ in OpenAlex · ◎ in library · v mark · Ctrl-A add · o open · q close "), true);
+    let inner = frame.inner(area);
+    let note = app.found_note.as_ref().map(|note| wrapped(note, inner.width as usize));
+    let note_height = note.as_ref().map_or(0, |n| n.len() as u16).min(inner.height.saturating_sub(1));
+    let [list, note_area] = Layout::vertical([Constraint::Fill(1), Constraint::Length(note_height)]).areas(inner);
     f.render_widget(Clear, area);
+    f.render_widget(frame, area);
     f.render_stateful_widget(
-        List::new(items)
-            .block(frame)
-            .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
-        area,
+        List::new(items).highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+        list,
         &mut ListState::default().with_selected(Some(app.found_sel)),
     );
+    if let Some(note) = note {
+        f.render_widget(Paragraph::new(note.join("\n")).style(Style::new().fg(Color::Yellow)), note_area);
+    }
 }
 
 fn draw_secrets(f: &mut Frame, app: &App, main: Rect) {
@@ -748,6 +753,8 @@ fn draw_setup_pick(f: &mut Frame, app: &App, main: Rect) {
 
 fn draw_web_search(f: &mut Frame, app: &App, main: Rect) {
     let Some(form) = &app.web_search else { return };
+    let width = main.width.saturating_sub(4).min(100);
+    let inner_width = (width as usize).saturating_sub(2);
     let rows = form.rows();
     let mut lines: Vec<Line> = rows
         .iter()
@@ -762,7 +769,7 @@ fn draw_web_search(f: &mut Frame, app: &App, main: Rect) {
                     Row::Header(_) => "",
                 };
                 let mut spans = vec![Span::raw(format!("{label:<26}"))];
-                spans.extend(editing_spans(edit, false));
+                spans.extend(editing_spans(edit, false, inner_width.saturating_sub(26)));
                 return Line::from(spans);
             }
             let line = match row {
@@ -775,20 +782,21 @@ fn draw_web_search(f: &mut Frame, app: &App, main: Rect) {
         })
         .collect();
     lines.push(Line::raw(""));
-    lines.push(Line::raw(form.hint()).dim());
+    lines.extend(wrapped(&form.hint(), inner_width).into_iter().map(|line| Line::raw(line).dim()));
     if form.store_unavailable {
         lines.push(Line::raw("(secret store unavailable)").dim());
     }
     if form.keyless() {
-        lines.push(Line::raw("Keyless providers use a shared free tier.").dim());
+        lines.extend(wrapped("Keyless providers use a shared free tier.", inner_width).into_iter().map(|line| Line::raw(line).dim()));
     }
     let height = (lines.len() as u16 + 3).min(main.height);
-    let area = popup(main, 76, height);
+    let area = popup(main, width, height);
+    let scroll = follow(form.sel, form.sel + 1, area.height.saturating_sub(2) as usize);
     let title = " Web search · Enter change · e key/URL · Ctrl-S save · Esc cancel ";
     f.render_widget(Clear, area);
-    f.render_widget(Paragraph::new(lines).block(block(title.into(), true)), area);
+    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(block(title.into(), true)), area);
     if let Some(edit) = &app.edit {
-        let y = area.y.saturating_add(1 + form.sel as u16);
+        let y = (area.y + 1).saturating_add(form.sel as u16 - scroll);
         let x = area.x.saturating_add(27);
         if y < area.bottom().saturating_sub(1) {
             draw_options(f, edit, Rect::new(x, y, area.right().saturating_sub(x + 1), 1), main);
@@ -799,46 +807,61 @@ fn draw_web_search(f: &mut Frame, app: &App, main: Rect) {
 fn draw_discover(f: &mut Frame, app: &App, main: Rect) {
     use crate::discoverform::Row;
     let Some(form) = &app.discover_form else { return };
-    let rows = form.rows();
+    let width = main.width.saturating_sub(4).min(100);
+    let inner_width = (width as usize).saturating_sub(2);
+    let text_width = inner_width.saturating_sub(2).max(10);
+    let indented = |text: &str| -> Vec<Line<'static>> { wrapped(text, text_width).into_iter().map(|line| Line::raw(format!("  {line}"))).collect() };
     let mut lines: Vec<Line> = Vec::new();
-    for (i, row) in rows.iter().enumerate() {
+    let mut selected_lines = (0, 0);
+    let mut editing_line = 0;
+    for (i, row) in form.rows().iter().enumerate() {
+        let first = lines.len();
         let editing = form.edit.as_ref().filter(|_| i == form.sel).map(|(_, edit)| edit);
-        let line = if let Some(edit) = editing {
-            let mut spans = vec![Span::raw(if *row == Row::AddPaper { "  + " } else { "  " })];
-            spans.extend(editing_spans(edit, false));
-            Line::from(spans)
+        let mut row_lines: Vec<Line> = if let Some(edit) = editing {
+            let prefix = if *row == Row::AddPaper { "  + " } else { "  " };
+            let mut spans = vec![Span::raw(prefix)];
+            spans.extend(editing_spans(edit, false, inner_width.saturating_sub(prefix.len())));
+            vec![Line::from(spans)]
         } else {
             match row {
-                Row::Header(text) => Line::raw(*text).dim(),
-                Row::Paper(p) => Line::raw(format!("  {}", form.papers[*p].title)),
-                Row::AddPaper => Line::raw("  + add a paper").dim(),
-                Row::Text if form.text.is_empty() => Line::raw("  e.g. swarm exploration under comms loss, must have \"decentralized\" in the title").dim(),
-                Row::Text => Line::raw(format!("  {}", form.text)),
-                Row::Llm => Line::from(vec![Span::raw(format!("  {}", form.llm_name().unwrap_or("no llm profile"))), Span::raw(" ▾").dim()]),
+                Row::Header(text) => vec![Line::raw(*text).dim()],
+                Row::Paper(p) => indented(&form.papers[*p].title),
+                Row::AddPaper => vec![Line::raw("  + add a paper").dim()],
+                Row::Text if form.text.is_empty() => indented("e.g. swarm exploration under comms loss, must have \"decentralized\" in the title").into_iter().map(|line| line.dim()).collect(),
+                Row::Text => indented(&form.text),
+                Row::Llm => vec![Line::from(vec![Span::raw(format!("  {}", form.llm_name().unwrap_or("no llm profile"))), Span::raw(" ▾").dim()])],
             }
         };
-        lines.push(if i == form.sel && editing.is_none() { line.reversed() } else { line });
+        if i == form.sel && editing.is_none() {
+            row_lines = row_lines.into_iter().map(|line| line.reversed()).collect();
+        }
         if *row == Row::Llm
             && let Some(note) = &form.llm_note
         {
-            lines.push(Line::raw(format!("  {note}")).yellow());
+            row_lines.extend(indented(note).into_iter().map(|line| line.yellow()));
         }
+        if i == form.sel {
+            selected_lines = (first, first + row_lines.len());
+            editing_line = first;
+        }
+        lines.extend(row_lines);
     }
-    lines.push(Line::raw(""));
-    lines.push(Line::raw(form.summary()).bold());
     let height = (lines.len() as u16 + 2).min(main.height);
-    let area = popup(main, 76.min(main.width), height);
+    let area = popup(main, width, height);
+    let scroll = follow(selected_lines.0, selected_lines.1, area.height.saturating_sub(2) as usize);
     let title = " Discover · Ctrl-S search · ! search without cache · Esc close ";
     let footer = if form.edit.is_some() {
         " Enter use · Tab complete · Esc cancel "
     } else {
         " Enter edit · Ctrl-A add paper · dd remove "
     };
-    let frame = block(title.into(), true).title_bottom(Line::styled(footer.to_string(), Style::new().fg(Color::Yellow)));
+    let frame = block(title.into(), true)
+        .title(Line::from(format!(" {} ", form.summary())).bold().right_aligned())
+        .title_bottom(Line::styled(footer.to_string(), Style::new().fg(Color::Yellow)));
     f.render_widget(Clear, area);
-    f.render_widget(Paragraph::new(lines).block(frame), area);
+    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(frame), area);
     if let Some((row, edit)) = &form.edit {
-        let y = area.y.saturating_add(1 + form.sel as u16);
+        let y = (area.y + 1).saturating_add((editing_line as u16).saturating_sub(scroll));
         let x = area.x.saturating_add(if *row == Row::AddPaper { 5 } else { 3 });
         if y < area.bottom().saturating_sub(1) {
             draw_options(f, edit, Rect::new(x, y, area.right().saturating_sub(x + 1), 1), main);
@@ -874,7 +897,7 @@ fn pdf_name(pdf: &Pdf) -> &str {
 }
 
 /// Breaks `text` into lines of at most `width` characters, on spaces where possible.
-fn wrapped(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrapped(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     for text in text.split('\n') {
         let mut line = String::new();
@@ -898,17 +921,146 @@ fn wrapped(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-pub(crate) fn editing_spans(edit: &field::Edit, masked: bool) -> Vec<Span<'static>> {
-    let value = if masked { "•".repeat(edit.buf.chars().count()) } else { edit.buf.clone() };
-    let at = value.char_indices().nth(value.chars().count().saturating_sub(edit.back))
-        .map_or(value.len(), |(i, _)| i);
-    let cursor = value[at..].chars().next();
-    let end = cursor.map_or(at, |c| at + c.len_utf8());
-    vec![
-        Span::raw(value[..at].to_owned()),
-        Span::styled(cursor.unwrap_or(' ').to_string(), Style::new().add_modifier(Modifier::REVERSED)),
-        Span::raw(value[end..].to_owned()),
-    ]
+fn cells(c: char) -> usize {
+    c.width().unwrap_or(0)
+}
+
+/// The part of `chars` to show in `width` cells so the cursor (at `cursor`, an extra cell at the end) stays visible, leaving a cell for each `‹` `›` marker.
+fn window(chars: &[char], cursor: usize, width: usize) -> (usize, usize) {
+    let len = chars.len();
+    let cursor = cursor.min(len);
+    if chars.iter().map(|&c| cells(c)).sum::<usize>() < width {
+        return (0, len);
+    }
+    let markers = |start: usize, end: usize| usize::from(start > 0) + usize::from(end < len);
+    let (mut start, mut end) = (cursor, (cursor + 1).min(len));
+    let mut used = chars.get(cursor).map_or(1, |&c| cells(c).max(1));
+    loop {
+        let mut grew = false;
+        if start > 0 {
+            let w = cells(chars[start - 1]);
+            if used + w + markers(start - 1, end) <= width {
+                start -= 1;
+                used += w;
+                grew = true;
+            }
+        }
+        if end < len {
+            let w = cells(chars[end]);
+            if used + w + markers(start, end + 1) <= width {
+                used += w;
+                end += 1;
+                grew = true;
+            }
+        }
+        if !grew {
+            return (start, end);
+        }
+    }
+}
+
+/// `value` cut to `width` cells with `…`.
+pub(crate) fn cut(value: &str, width: usize) -> String {
+    if value.width() <= width {
+        return value.to_owned();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in value.chars() {
+        if used + cells(c) + 1 > width {
+            break;
+        }
+        out.push(c);
+        used += cells(c);
+    }
+    if width > 0 {
+        out.push('…');
+    }
+    out
+}
+
+/// `text` cut from the left to `width` cells behind a `…`.
+fn cut_left(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut tail: Vec<char> = Vec::new();
+    let mut used = 1;
+    for c in text.chars().rev() {
+        if used + cells(c) > width {
+            break;
+        }
+        tail.push(c);
+        used += cells(c);
+    }
+    std::iter::once('…').chain(tail.into_iter().rev()).collect()
+}
+
+/// The scroll offset that shows lines `top..bottom` in `height` lines, moving as little as possible.
+fn follow(top: usize, bottom: usize, height: usize) -> u16 {
+    bottom.saturating_sub(height).min(top) as u16
+}
+
+fn chooser_label(c: &Chooser) -> String {
+    match c.kind {
+        PickKind::Tags => format!("tags: {}", c.tags.iter().map(|t| format!("[{t}]")).collect::<Vec<_>>().join(" ")),
+        PickKind::Move => "move to collection".into(),
+        PickKind::AddTo => "add to collection".into(),
+    }
+}
+
+/// The status bar's fixed text and the text being typed after it, while a prompt is open.
+fn prompt_parts(app: &App) -> Option<(String, String)> {
+    let input = || app.input.clone();
+    Some(match app.mode {
+        Mode::Search => ("/".into(), app.query.clone()),
+        Mode::SideSearch => ("library /".into(), app.side_query.clone()),
+        Mode::Prompt(Prompt::TagColor) => (format!("color for #{} (#rrggbb or name, empty removes): ", app.current_filter().name()), input()),
+        Mode::Prompt(Prompt::Command) => (":".into(), input()),
+        Mode::Prompt(Prompt::TableSearch) => ("table /".into(), input()),
+        Mode::Prompt(Prompt::TableFilter) => {
+            let column = app.table.as_ref().and_then(|t| table::columns(&app.lib, &t.name).into_iter().nth(t.col)).map(|c| c.name).unwrap_or_default();
+            (format!("{column} (!x: not x, \"\": empty): "), input())
+        }
+        Mode::Prompt(Prompt::Add) => ("add DOIs / arXiv IDs / ISBNs: ".into(), app.input.replace('\n', "↵")),
+        Mode::Prompt(Prompt::Secret) => (
+            format!("secret for {} (Enter on empty cancels): ", app.asking.as_ref().map_or("", |p| p.label.as_str())),
+            "•".repeat(app.input.chars().count()),
+        ),
+        Mode::Pick => {
+            let c = app.chooser.as_ref()?;
+            match c.typing? {
+                Typing::Name => (format!("new {}: ", if c.kind == PickKind::Tags { "tag" } else { "collection" }), input()),
+                Typing::Filter => (format!("{} /", chooser_label(c)), input()),
+            }
+        }
+        Mode::SetupPick if app.status.is_empty() => {
+            let picker = app.setup_picker.as_ref().filter(|p| p.typing)?;
+            (format!("{} /", crate::setup::kind_name(picker.kind)), input())
+        }
+        _ => return None,
+    })
+}
+
+pub(crate) fn editing_spans(edit: &field::Edit, masked: bool, width: usize) -> Vec<Span<'static>> {
+    let chars: Vec<char> = if masked { edit.buf.chars().map(|_| '•').collect() } else { edit.buf.chars().collect() };
+    let cursor = chars.len() - edit.back.min(chars.len());
+    let (start, end) = window(&chars, cursor, width);
+    let text = |from: usize, to: usize| chars[from..to].iter().collect::<String>();
+    let mut spans = Vec::new();
+    if start > 0 {
+        spans.push(Span::raw("‹").dim());
+    }
+    spans.push(Span::raw(text(start, cursor)));
+    spans.push(Span::styled(chars.get(cursor).copied().unwrap_or(' ').to_string(), Style::new().add_modifier(Modifier::REVERSED)));
+    spans.push(Span::raw(text((cursor + 1).min(end), end)));
+    if end < chars.len() {
+        spans.push(Span::raw("›").dim());
+    }
+    spans
 }
 
 pub(crate) fn draw_options(f: &mut Frame, edit: &field::Edit, row: Rect, limit: Rect) {
@@ -1556,5 +1708,85 @@ mod tests {
         assert_eq!(super::alternate((30, 30, 46)), ratatui::style::Color::Rgb(42, 42, 56));
         assert_eq!(super::alternate((255, 255, 255)), ratatui::style::Color::Rgb(240, 240, 240));
         assert_eq!(super::alternate((0, 0, 0)), ratatui::style::Color::Rgb(15, 15, 15));
+    }
+
+    fn screen(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -> String {
+        terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect()
+    }
+
+    fn app() -> crate::app::App {
+        let lib = yeda_core::library::Library::parse(Some("[providers.p]\nprotocol = \"chat-completions\"\nbase_url = \"https://x.test/v1\"\nauth = \"api-key\"\n[llm.a]\nprovider = \"p\"\nmodel = \"m\"\n"), None, [], None).unwrap();
+        crate::app::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap())
+    }
+
+    #[test]
+    fn the_window_keeps_the_cursor_in_view() {
+        let ascii: Vec<char> = "x".repeat(200).chars().collect();
+        let wide: Vec<char> = "漢".repeat(100).chars().collect();
+        for chars in [&ascii, &wide] {
+            for cursor in [0, 100, chars.len()] {
+                let (start, end) = super::window(chars, cursor, 20);
+                assert!(start <= cursor && cursor <= end && (cursor < chars.len() || end == chars.len()), "{cursor}: {start}..{end}");
+                let shown: usize = chars[start..end].iter().map(|&c| super::cells(c)).sum();
+                let cells = shown + usize::from(cursor == chars.len()) + usize::from(start > 0) + usize::from(end < chars.len());
+                assert!(cells <= 20, "{cursor}: {cells} cells");
+            }
+        }
+    }
+
+    #[test]
+    fn discover_wraps_long_text_and_scrolls_to_the_selected_row() {
+        let words = |prefix: &str, n: usize| (0..n).map(|i| format!("{prefix}{i:02}")).collect::<Vec<_>>();
+        let title = words("title", 16);
+        let mut app = app();
+        let seed: Vec<yeda_core::library::Ref> = (0..15).map(|i| yeda_core::library::Ref { key: format!("k{i}"), title: if i == 0 { title.join(" ") } else { format!("Paper number {i}") }, ..Default::default() }).collect();
+        let mut form = crate::discoverform::DiscoverForm::new(&app.lib, &seed.iter().take(1).collect::<Vec<_>>(), None);
+        let text = words("word", 24);
+        form.text = text.join(" ");
+        form.sel = form.rows().iter().position(|r| *r == crate::discoverform::Row::Text).unwrap();
+        app.discover_form = Some(form);
+        app.mode = crate::app::Mode::Discover;
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        let shown = screen(&terminal);
+        for word in title.iter().chain(&text) {
+            assert!(shown.contains(word.as_str()), "missing {word}");
+        }
+
+        let mut form = crate::discoverform::DiscoverForm::new(&app.lib, &seed.iter().skip(1).collect::<Vec<_>>(), None);
+        form.sel = form.papers.len();
+        app.discover_form = Some(form);
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        assert!(screen(&terminal).contains("Paper number 14"));
+    }
+
+    #[test]
+    fn a_long_search_scrolls_so_the_end_and_cursor_stay_visible() {
+        let mut app = app();
+        app.mode = crate::app::Mode::Search;
+        app.query = format!("{}tail-end", "q".repeat(300));
+        app.cursor_back = 0;
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        let bar: String = (0..80).map(|x| terminal.backend().buffer()[(x, 23)].symbol().to_owned()).collect();
+        assert!(bar.contains("tail-end"), "{bar}");
+        assert!(terminal.get_cursor_position().unwrap().x < 80);
+    }
+
+    #[test]
+    fn found_wraps_titles_and_the_models_reason() {
+        let mut app = app();
+        let why: Vec<String> = (0..40).map(|i| format!("why{i:02}")).collect();
+        let title: Vec<String> = (0..30).map(|i| format!("name{i:02}")).collect();
+        let found = yeda_core::discover::Found { title: title.join(" "), authors: "Doe".into(), year: None, doi: None, url: None, why: why.join(" ") };
+        app.found = vec![crate::discover::Candidate { found, work: None, text: None }];
+        app.found_note = Some("note ".repeat(40));
+        app.mode = crate::app::Mode::Found;
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        let shown = screen(&terminal);
+        for word in why.iter().chain(&title) {
+            assert!(shown.contains(word.as_str()), "missing {word}");
+        }
     }
 }

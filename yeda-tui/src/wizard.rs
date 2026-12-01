@@ -1,6 +1,6 @@
 use crate::field::{Done, Edit, Kind, Opt};
 use crate::nav::{self, Nav};
-use crate::ui::{draw_options, editing_spans};
+use crate::ui::{cut, draw_options, editing_spans, wrapped};
 use anyhow::Result;
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -291,6 +291,8 @@ pub fn run(term: &mut DefaultTerminal, import: bool, library: &str) -> Result<Op
 
 fn draw(f: &mut ratatui::Frame, form: &Form) {
     let mut lines = vec![Line::raw("")];
+    let width = 100.min(f.area().width);
+    let value_width = (width as usize).saturating_sub(2 + 13);
     let mut edit_row = None;
     for i in form.visible() {
         let (field, label, _) = FIELDS[i];
@@ -298,7 +300,7 @@ fn draw(f: &mut ratatui::Frame, form: &Form) {
         let mut spans = vec![Span::raw(format!("{label:>11}  ")).bold()];
         if let Some(edit) = edit {
             edit_row = Some(lines.len());
-            spans.extend(editing_spans(edit, field == F::Password));
+            spans.extend(editing_spans(edit, field == F::Password, value_width));
         } else {
             let value = match field {
                 F::Dest => form.dests()[form.dest].1.into(),
@@ -306,18 +308,19 @@ fn draw(f: &mut ratatui::Frame, form: &Form) {
                 F::Password => "•".repeat(form.values[i].chars().count()),
                 _ => form.values[i].clone(),
             };
-            spans.push(Span::raw(value));
+            spans.push(Span::raw(cut(&value, value_width.saturating_sub(2))));
             if matches!(field, F::Dest | F::Default) { spans.push(Span::raw(" ▾").dim()); }
         }
         let line = Line::from(spans);
         lines.push(if i == form.sel && edit.is_none() { line.reversed() } else { line });
     }
     lines.push(Line::raw(""));
-    lines.push(Line::raw(format!("{:>11}  {}", "", form.hint())).dim());
-    if !form.error.is_empty() {
-        lines.push(Line::raw(format!("{:>11}  {}", "", form.error)).fg(Color::Red));
+    for line in wrapped(form.hint(), value_width) {
+        lines.push(Line::raw(format!("{:>11}  {line}", "")).dim());
     }
-    let width = 100.min(f.area().width);
+    for line in wrapped(&form.error, value_width).into_iter().filter(|_| !form.error.is_empty()) {
+        lines.push(Line::raw(format!("{:>11}  {line}", "")).fg(Color::Red));
+    }
     let height = (lines.len() as u16 + 2).min(f.area().height);
     let [area] = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center).areas(f.area());
     let [area] = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center).areas(area);
