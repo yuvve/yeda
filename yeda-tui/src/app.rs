@@ -22,7 +22,7 @@ use yeda_core::library::{self, Library, Pdf, Ref, config_section};
 use yeda_core::graph::{self, Graph};
 use yeda_core::search::{self, FILTER_FIELDS, Searcher};
 use crate::cluster::ClusterView;
-use crate::complete::Completion;
+use crate::complete::{self, Completion, Words};
 use crate::discover::Candidate;
 use crate::setup::{self, SetupForm};
 use crate::table::{self, TableView};
@@ -393,6 +393,8 @@ struct SecretLookup {
     confirmed: bool,
     rx: Receiver<Result<Option<String>, String>>,
 }
+
+const COLOR_NAMES: [&str; 16] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "gray", "darkgray", "lightred", "lightgreen", "lightyellow", "lightblue", "lightmagenta", "lightcyan", "white"];
 
 pub const SECRET_WAIT: &str = "waiting for the secret store (unlock it if it asks)…";
 const SAVING: &str = "saving to the secret store…";
@@ -1449,25 +1451,36 @@ impl App {
         }
     }
 
-    /// Tab: the first candidate for the last word, then the next; shift-Tab goes back. A single
-    /// candidate is taken, with a space for the next word.
+    /// Tab in a text box: completes it from what the box can hold; shift-Tab goes back.
     fn complete(&mut self, back: bool) {
-        match &mut self.completion {
-            Some(c) => c.step(back),
-            None => {
-                let Some(mut c) = Completion::new(&self.lib, &self.input) else { return };
-                if back {
-                    c.step(true);
-                }
-                self.completion = Some(c);
-            }
+        let made = if self.completion.is_none() { self.completion_for(self.mode) } else { None };
+        let Some(line) = complete::tab(&mut self.completion, back, || made) else { return };
+        let single = self.completion.is_none();
+        let buf = match self.mode {
+            Mode::Search => &mut self.query,
+            Mode::SideSearch => &mut self.side_query,
+            _ => &mut self.input,
+        };
+        *buf = line;
+        if single && self.mode == Mode::Prompt(Prompt::Command) {
+            buf.push(' ');
         }
-        let Some(c) = &self.completion else { return };
         self.cursor_back = 0;
-        self.input = c.line();
-        if c.candidates.len() == 1 {
-            self.input.push(' ');
-            self.completion = None;
+    }
+
+    fn completion_for(&self, mode: Mode) -> Option<Completion> {
+        let table = self.table.as_ref();
+        match mode {
+            Mode::Prompt(Prompt::Command) => Completion::new(&self.lib, &self.input),
+            Mode::Search => Completion::of(&Words::search(&self.lib), &self.query),
+            Mode::SideSearch => Completion::of(&Words::search(&self.lib), &self.side_query),
+            Mode::Prompt(Prompt::TagColor) => Completion::of(&Words::Whole(COLOR_NAMES.map(String::from).to_vec()), &self.input),
+            Mode::Prompt(Prompt::TableSearch) => Completion::of(&Words::Last(table?.words(&self.lib)), &self.input),
+            Mode::Prompt(Prompt::TableFilter) => {
+                let t = table?;
+                Completion::of(&Words::Whole(t.column_values(&self.lib, t.col)), &self.input)
+            }
+            _ => None,
         }
     }
 
@@ -1559,8 +1572,10 @@ impl App {
         if mode == Mode::Prompt(Prompt::Command) && matches!(k.code, KeyCode::Up | KeyCode::Down) {
             return self.recall(k.code == KeyCode::Up);
         }
-        if mode == Mode::Prompt(Prompt::Command) && matches!(k.code, KeyCode::Tab | KeyCode::BackTab) {
-            return self.complete(k.code == KeyCode::BackTab);
+        let completes = matches!(mode, Mode::Search | Mode::SideSearch | Mode::Prompt(Prompt::Command | Prompt::TagColor | Prompt::TableSearch | Prompt::TableFilter));
+        if completes && matches!(k.code, KeyCode::Tab | KeyCode::BackTab) {
+            self.complete(k.code == KeyCode::BackTab);
+            return self.live_filter(mode, true);
         }
         self.completion = None;
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
@@ -1608,16 +1623,21 @@ impl App {
             }
             _ => {}
         }
+        self.live_filter(mode, self.mode == mode || k.code == KeyCode::Esc);
+    }
+
+    /// Applies what a search box holds to the list it filters, as typed.
+    fn live_filter(&mut self, mode: Mode, keep: bool) {
         match mode {
             Mode::Search => self.refilter(),
             Mode::SideSearch => self.refilter_sidebar(true),
-            Mode::Prompt(Prompt::TableSearch) if self.mode == mode || k.code == KeyCode::Esc => {
+            Mode::Prompt(Prompt::TableSearch) if keep => {
                 if let Some(t) = &mut self.table {
                     t.query = self.input.clone();
                     t.row = 0;
                 }
             }
-            Mode::Prompt(Prompt::TableFilter) if self.mode == mode || k.code == KeyCode::Esc => {
+            Mode::Prompt(Prompt::TableFilter) if keep => {
                 if let Some(t) = &mut self.table {
                     let col = t.col;
                     t.filters.retain(|(c, _)| *c != col);
@@ -1801,7 +1821,14 @@ impl App {
                 let kind = if choice == setup::Choice::SyncProfiles { field::Kind::Pick } else { field::Kind::Free };
                 Edit::new(&form.values[i], kind, options, at_start)
             }
-            None => Edit::new(&form.values[i], field::Kind::Text, Vec::new(), at_start),
+            None => {
+                let edit = Edit::new(&form.values[i], field::Kind::Text, Vec::new(), at_start);
+                match form.fields()[i].0.as_str() {
+                    "Path" => edit.completing(Words::Path),
+                    "Query" => edit.completing(Words::search(&self.lib)),
+                    _ => edit,
+                }
+            }
         };
         if choice == Some(setup::Choice::Models) {
             edit.note.clone_from(&self.model_note);
@@ -2641,10 +2668,15 @@ impl App {
             }
             None => (field::Kind::Text, Vec::new()),
         };
+        let words = if kind == field::Kind::Text { Some(Words::search(&self.lib)) } else { None };
         let value = &form.values[form.sel];
         let or = kind == field::Kind::Segments && !at_start && !value.trim().is_empty() && !value.trim_end().ends_with('|');
         let value = if or { format!("{}|", value.trim_end()) } else { value.clone() };
-        self.edit = Some(Edit::new(&value, kind, options, at_start));
+        let edit = Edit::new(&value, kind, options, at_start);
+        self.edit = Some(match words {
+            Some(words) => edit.completing(words),
+            None => edit,
+        });
     }
 
     fn filter_key(&mut self, k: KeyEvent) {
@@ -5539,6 +5571,16 @@ mod tests {
     fn plain_app() -> super::App {
         let lib = yeda_core::library::Library::parse(None, None, [("a".to_string(), "title = \"A\"\n".to_string())], None).unwrap();
         super::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap())
+    }
+
+    #[test]
+    fn tab_in_the_search_box_completes_a_field_name() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent};
+        let mut app = plain_app();
+        for code in [KeyCode::Char('/'), KeyCode::Char('a'), KeyCode::Char('u'), KeyCode::Tab] {
+            app.on_key(KeyEvent::from(code));
+        }
+        assert_eq!(app.query, "author:");
     }
 
     #[test]

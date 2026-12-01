@@ -1,4 +1,5 @@
 use crate::app::edit_line;
+use crate::complete::{self, Completion, Words};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use yeda_core::search::Searcher;
 
@@ -27,6 +28,8 @@ pub struct Edit {
     pub sel: Option<usize>,
     typed: bool,
     pub note: Option<String>,
+    words: Option<Words>,
+    cycle: Option<Completion>,
 }
 
 impl Edit {
@@ -35,8 +38,14 @@ impl Edit {
         let sel = base.iter().position(|o| o.value == value);
         Self {
             buf: value.to_owned(), back: if at_start { value.chars().count() } else { 0 },
-            kind, base, shown, sel, typed: false, note: None,
+            kind, base, shown, sel, typed: false, note: None, words: None, cycle: None,
         }
+    }
+
+    /// Tab completes the text from `words`, for boxes whose options are not a list of values.
+    pub fn completing(mut self, words: Words) -> Self {
+        self.words = Some(words);
+        self
     }
 
     pub fn set_base(&mut self, base: Vec<Opt>, s: &mut Searcher) {
@@ -91,6 +100,9 @@ impl Edit {
 
     pub fn key(&mut self, k: KeyEvent, s: &mut Searcher) -> Done {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        if !matches!(k.code, KeyCode::Tab | KeyCode::BackTab) {
+            self.cycle = None;
+        }
         let len = self.shown.len();
         match (k.code, ctrl) {
             (KeyCode::Esc, _) => return Done::Cancel,
@@ -110,6 +122,13 @@ impl Edit {
             }
             (KeyCode::PageUp, _) | (KeyCode::Char('u'), true) if len > 0 => {
                 self.sel = Some(self.sel.unwrap_or(0).saturating_sub(HALF_PAGE));
+            }
+            (KeyCode::Tab | KeyCode::BackTab, _) if self.words.is_some() => {
+                let words = self.words.as_ref().unwrap();
+                if let Some(line) = complete::tab(&mut self.cycle, k.code == KeyCode::BackTab, || Completion::of(words, &self.buf)) {
+                    self.buf = line;
+                    self.back = 0;
+                }
             }
             (KeyCode::Tab, false) if !k.modifiers.contains(KeyModifiers::SHIFT) => {
                 if let Some(value) = self.option(true) {
@@ -214,5 +233,15 @@ mod tests {
         assert_eq!(edit.sel.map(|i| edit.label(i)), Some("Jones"));
         assert_eq!(edit.back, 5);
         assert_eq!(key(&mut edit, KeyCode::Esc), Done::Cancel);
+    }
+
+    #[test]
+    fn tab_completes_the_last_word_of_a_text_box_and_cycles() {
+        let words = Words::Last(vec!["author:".into(), "year:".into()]);
+        let mut edit = Edit::new("swarm a", Kind::Text, Vec::new(), false).completing(words);
+        key(&mut edit, KeyCode::Tab);
+        assert_eq!(edit.buf, "swarm author:");
+        key(&mut edit, KeyCode::Char('x'));
+        assert_eq!(edit.buf, "swarm author:x");
     }
 }

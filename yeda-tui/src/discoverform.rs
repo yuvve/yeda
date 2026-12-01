@@ -1,5 +1,6 @@
 //! `:discover` without arguments: the papers and the text to search from, and the LLM to ask.
 
+use crate::complete::Words;
 use crate::field::{Done, Edit, Kind, Opt};
 use crate::nav::{self, Nav};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -112,7 +113,10 @@ impl DiscoverForm {
                 }).collect();
                 Edit::new("", Kind::Pick, options, at_start)
             }
-            Row::Text => Edit::new(&self.text, Kind::Text, Vec::new(), at_start),
+            Row::Text => {
+                let topics = lib.refs.iter().flat_map(|r| r.tags.iter().chain(&r.collections)).cloned().collect();
+                Edit::new(&self.text, Kind::Text, Vec::new(), at_start).completing(Words::Last(topics))
+            }
             Row::Llm => {
                 let options = self.llms.iter().map(|name| Opt { label: name.clone(), value: name.clone() }).collect();
                 Edit::new(self.llm_name().unwrap_or_default(), Kind::Pick, options, at_start)

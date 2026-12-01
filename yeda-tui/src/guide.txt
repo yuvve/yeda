@@ -53,9 +53,11 @@ FIELDS
   picks up PDFs that changed there.
 
   The letters a search matched are underlined in yellow in the list, the
-  library column, the table and the details column. A text: match has no
-  letters to underline: such a paper shows a cyan ¶ before its title, and
-  its details say "matched in the PDF text".
+  library column, the table and the details column. Text found in a PDF
+  has no letters to underline: when what you typed (a text: term or a plain
+  word) occurs in a paper's PDF text, even if the paper matched in other
+  ways too, a cyan ¶ shows before its title and its details say "matched
+  in the PDF text".
 
 FILTER  ( f )
 
@@ -208,7 +210,7 @@ THE COMMAND LINE  ( : )
     Backspace Delete       delete before / at the cursor
     Ctrl-W, Ctrl-Backspace delete the word before the cursor
     Ctrl-U                 delete everything before the cursor
-    Tab Shift-Tab          complete the last word
+    Tab Shift-Tab          complete the last word (every text box)
     Up Down                earlier / later commands
     Ctrl-R                 past commands containing what is typed (:history)
     Ctrl-G, Ctrl-X Ctrl-E  edit the command in $EDITOR; it comes back here
@@ -226,7 +228,17 @@ THE COMMAND LINE  ( : )
   the highlight, and in a field that takes free text, Up from the first
   match goes back to what you typed. Ctrl-D/Ctrl-U or PageDown/PageUp move
   it half a page (while options are shown, Ctrl-U does not clear the line).
-  Tab completes the highlighted option into the box. Esc drops the edit;
+  Tab completes the box: from the highlighted option or the first match
+  in a dropdown, otherwise from what the box can hold. In / search, the
+  sidebar search and the Filter and saved-search query boxes it completes
+  the last word: field names (author:) and the values the library has
+  for them. Further Tabs cycle, Shift-Tab goes back. The table search
+  completes words from the cells and the table filter values of its column;
+  the tag-color prompt completes color names; :discover's description
+  completes tags and collections; path fields (Path in :setup storage, the
+  folders in the init and import wizards) complete folders. Boxes for
+  names, URLs, users, numbers, ids and secrets have nothing to complete.
+  Esc drops the edit;
   Ctrl-S keeps it and saves the form. Esc in browsing closes without saving.
 
   Text too long for a box scrolls sideways, with ‹ and › marking what is
