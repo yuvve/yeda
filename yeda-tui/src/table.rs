@@ -42,6 +42,24 @@ impl TableView {
         self.col = vis.iter().copied().find(|&c| c > self.col).or(vis.iter().copied().rfind(|&c| c < self.col)).unwrap_or(0);
     }
 
+    /// Every distinct word in the table's cells.
+    pub fn words(&self, lib: &Library) -> Vec<String> {
+        let columns = columns(lib, &self.name);
+        let words: std::collections::BTreeSet<String> = self.keys.iter().filter_map(|k| lib.get(k))
+            .flat_map(|r| columns.iter().map(|c| cell(r, c)).collect::<Vec<_>>())
+            .flat_map(|c| c.split_whitespace().map(String::from).collect::<Vec<_>>())
+            .collect();
+        words.into_iter().collect()
+    }
+
+    /// Every distinct value in column `col`.
+    pub fn column_values(&self, lib: &Library, col: usize) -> Vec<String> {
+        let columns = columns(lib, &self.name);
+        let Some(column) = columns.get(col) else { return Vec::new() };
+        let values: std::collections::BTreeSet<String> = self.keys.iter().filter_map(|k| lib.get(k)).map(|r| cell(r, column)).filter(|c| !c.is_empty()).collect();
+        values.into_iter().collect()
+    }
+
     /// The cells of each row shown, filtered and sorted; the first is the reference key.
     pub fn rows(&self, lib: &Library, searcher: &mut Searcher) -> Vec<Vec<String>> {
         let columns = columns(lib, &self.name);

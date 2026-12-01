@@ -38,21 +38,51 @@ export interface Entry {
 	go: () => void;
 }
 
-/** Scores `query` as a subsequence of `text`; higher is better, -1 means no match. */
-export function fuzzyScore(query: string, text: string): number {
+/** Where `query` matches `text` as a subsequence, and how well; null when it doesn't. */
+export function fuzzyMatch(query: string, text: string): { score: number; indices: number[] } | null {
 	const q = query.toLowerCase();
 	const t = text.toLowerCase();
+	const indices: number[] = [];
 	let score = 0;
 	let at = 0;
 	let streak = 0;
 	for (const ch of q) {
 		const i = t.indexOf(ch, at);
-		if (i < 0) return -1;
+		if (i < 0) return null;
 		streak = i === at ? streak + 1 : 0;
 		score += 1 + streak * 2 + (i === 0 || /\W/.test(t[i - 1]) ? 3 : 0) - Math.min(i - at, 5) * 0.1;
-		at = i + 1;
+		for (let k = 0; k < ch.length; k++) indices.push(i + k);
+		at = i + ch.length;
 	}
-	return score - t.length * 0.01;
+	return { score: score - t.length * 0.01, indices };
+}
+
+/** `text` as text nodes and, for the chars at `indices`, `<mark>` elements. Built from nodes, since labels come from PDFs. */
+function highlighted(text: string, indices: number[]): Node[] {
+	const marks = new Set(indices);
+	const nodes: Node[] = [];
+	let run = '';
+	let marked = false;
+	const flush = () => {
+		if (!run) return;
+		if (marked) {
+			const mark = document.createElement('mark');
+			mark.style.cssText = 'background:transparent;color:inherit;font-weight:bold;text-decoration:underline';
+			mark.textContent = run;
+			nodes.push(mark);
+		} else nodes.push(document.createTextNode(run));
+		run = '';
+	};
+	for (let i = 0; i < text.length; i++) {
+		const hit = marks.has(i);
+		if (hit !== marked) {
+			flush();
+			marked = hit;
+		}
+		run += text[i];
+	}
+	flush();
+	return nodes;
 }
 
 function tocEntries(reader: JumpReader): Entry[] {
@@ -108,7 +138,7 @@ export function showPopup(reader: JumpReader, title: string, entries: Entry[], e
 	box.append(input, list);
 	overlay.append(box);
 
-	let shown: Entry[] = [];
+	let shown: { entry: Entry; indices: number[] }[] = [];
 	let pick = 0;
 
 	const render = () => {
@@ -120,7 +150,7 @@ export function showPopup(reader: JumpReader, title: string, entries: Entry[], e
 			}));
 			return;
 		}
-		shown.forEach((entry, i) => {
+		shown.forEach(({ entry, indices }, i) => {
 			const row = document.createElement('div');
 			row.style.cssText = `display:flex;gap:8px;padding:6px 10px 6px ${10 + entry.indent * 16}px;cursor:pointer;${i === pick ? 'background:Highlight;color:HighlightText' : ''}`;
 			if (entry.color) {
@@ -128,7 +158,10 @@ export function showPopup(reader: JumpReader, title: string, entries: Entry[], e
 				swatch.style.cssText = `flex:none;width:10px;height:10px;margin-top:4px;border-radius:2px;background:${entry.color}`;
 				row.append(swatch);
 			}
-			const label = Object.assign(document.createElement('span'), { textContent: entry.label });
+			const label = document.createElement('span');
+			// A search text that does not start with the label has indices that do not point into it.
+			const inLabel = entry.search === undefined || entry.search.startsWith(entry.label);
+			label.append(...highlighted(entry.label, inLabel ? indices.filter(at => at < entry.label.length) : []));
 			label.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
 			const detail = Object.assign(document.createElement('span'), { textContent: entry.detail });
 			detail.style.cssText = 'flex:none;opacity:.7';
@@ -146,11 +179,11 @@ export function showPopup(reader: JumpReader, title: string, entries: Entry[], e
 		const query = input.value.trim();
 		shown = query
 			? entries
-				.map(entry => ({ entry, score: fuzzyScore(query, entry.search ?? entry.label) }))
-				.filter(m => m.score >= 0)
+				.map(entry => ({ entry, match: fuzzyMatch(query, entry.search ?? entry.label) }))
+				.flatMap(({ entry, match }) => match ? [{ entry, score: match.score, indices: match.indices }] : [])
 				.sort((a, b) => b.score - a.score)
-				.map(m => m.entry)
-			: entries;
+				.map(({ entry, indices }) => ({ entry, indices }))
+			: entries.map(entry => ({ entry, indices: [] }));
 		pick = 0;
 		render();
 	};
@@ -173,7 +206,7 @@ export function showPopup(reader: JumpReader, title: string, entries: Entry[], e
 		const up = event.key === 'ArrowUp' || (event.ctrlKey && event.key === 'p');
 		if (event.key === 'Escape') close();
 		else if (event.key === 'Enter') {
-			if (shown[pick]) choose(shown[pick]);
+			if (shown[pick]) choose(shown[pick].entry);
 		}
 		else if (down || up) {
 			pick = Math.max(0, Math.min(shown.length - 1, pick + (down ? 1 : -1)));

@@ -41,6 +41,8 @@ pub fn option_move(k: &KeyEvent) -> Option<Nav> {
     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
     match (k.code, ctrl) {
         (KeyCode::Down, _) | (KeyCode::Char('n'), true) => Some(Nav::Down),
+        (KeyCode::PageDown, _) | (KeyCode::Char('d'), true) => Some(Nav::HalfDown),
+        (KeyCode::PageUp, _) | (KeyCode::Char('u'), true) => Some(Nav::HalfUp),
         (KeyCode::Up, _) | (KeyCode::Char('p'), true) => Some(Nav::Up),
         _ => None,
     }

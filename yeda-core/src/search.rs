@@ -132,6 +132,25 @@ impl Default for Searcher {
     }
 }
 
+/// Where a query matched what a list row shows, as char indices into the title, the first author's family name and the year.
+#[derive(Default, Debug, PartialEq)]
+pub struct Hits {
+    pub title: Vec<u32>,
+    pub author: Vec<u32>,
+    pub year: Vec<u32>,
+    /// Some `text:` term matched the paper's PDF text, which no list column shows.
+    pub text: bool,
+}
+
+/// Where a query matched one value of a reference field, as char indices. `field` is the name the
+/// details list gives it: key, title, authors, year, doi, type, status, tags, collections, or an extra's name.
+#[derive(Debug, PartialEq)]
+pub struct FieldHit {
+    pub field: String,
+    pub value: usize,
+    pub indices: Vec<u32>,
+}
+
 pub struct Searcher {
     matcher: Matcher,
     buf: Vec<char>,
@@ -147,6 +166,132 @@ impl Searcher {
     pub fn score(&mut self, needle: &str, hay: &str) -> Option<u32> {
         Pattern::parse(needle, CaseMatching::Ignore, Normalization::Smart)
             .score(Utf32Str::new(hay, &mut self.buf), &mut self.matcher)
+    }
+
+    /// The char indices of `hay` that `needle` matched, sorted and deduplicated; None when it doesn't match.
+    pub fn indices(&mut self, needle: &str, hay: &str) -> Option<Vec<u32>> {
+        let mut found = Vec::new();
+        Pattern::parse(needle, CaseMatching::Ignore, Normalization::Smart).indices(Utf32Str::new(hay, &mut self.buf), &mut self.matcher, &mut found)?;
+        found.sort_unstable();
+        found.dedup();
+        Some(found)
+    }
+
+    /// Where `q` matched in what a list row shows. `text:` terms and other fields have nothing to show.
+    pub fn hits(&mut self, q: &Query, r: &Ref) -> Hits {
+        let mut hits = Hits::default();
+        let family = r.authors.first().and_then(|a| a.split(',').next()).unwrap_or_default();
+        let year = r.year.map(|y| y.to_string()).unwrap_or_default();
+        for (name, value) in &q.fields {
+            let (into, text) = match name.as_str() {
+                "title" => (&mut hits.title, r.title.as_str()),
+                "author" | "authors" => (&mut hits.author, family),
+                "year" => (&mut hits.year, year.as_str()),
+                _ => continue,
+            };
+            if value.is_empty() || value.starts_with('!') {
+                continue;
+            }
+            if let Some(found) = value.split('|').find_map(|alt| self.indices(&escape_spaces(alt), text)) {
+                into.extend(found);
+            }
+        }
+        let (title_at, author_at) = (r.key.chars().count() + 1, r.key.chars().count() + 1 + r.title.chars().count() + 1);
+        let year_at = author_at + r.authors.join(" ").chars().count() + 1;
+        let hay = format!("{} {} {} {} {}", r.key, r.title, r.authors.join(" "), year, r.tags.join(" "));
+        let (title_len, family_len, year_len) = (r.title.chars().count(), family.chars().count(), year.chars().count());
+        for word in words(&q.free) {
+            let Some(found) = word.split('|').find_map(|alt| self.indices(alt, &hay)) else { continue };
+            for at in found.into_iter().map(|i| i as usize) {
+                if (title_at..title_at + title_len).contains(&at) {
+                    hits.title.push((at - title_at) as u32);
+                } else if (author_at..author_at + family_len).contains(&at) {
+                    hits.author.push((at - author_at) as u32);
+                } else if (year_at..year_at + year_len).contains(&at) {
+                    hits.year.push((at - year_at) as u32);
+                }
+            }
+        }
+        for hit in [&mut hits.title, &mut hits.author, &mut hits.year] {
+            hit.sort_unstable();
+            hit.dedup();
+        }
+        hits.text = self.text_matched(q, r);
+        hits
+    }
+
+    /// Where `q` matched each value of `r`'s fields, for the details list; only what the search used.
+    pub fn field_hits(&mut self, q: &Query, r: &Ref) -> Vec<FieldHit> {
+        let mut found: Vec<FieldHit> = Vec::new();
+        for (name, value) in &q.fields {
+            let field = match name.as_str() {
+                "text" => continue,
+                "author" | "authors" => "authors",
+                "tag" => "tags",
+                "coll" | "collection" => "collections",
+                other => other,
+            };
+            if value.is_empty() || value.starts_with('!') {
+                continue;
+            }
+            for (i, text) in field_values(r, name).iter().enumerate() {
+                if let Some(indices) = value.split('|').find_map(|alt| self.indices(&escape_spaces(alt), text)) {
+                    found.push(FieldHit { field: field.into(), value: i, indices });
+                }
+            }
+        }
+        let year = r.year.map(|y| y.to_string()).unwrap_or_default();
+        let mut parts: Vec<(&str, usize, usize, usize)> = Vec::new();
+        let mut at = 0;
+        let mut part = |field: &'static str, value: usize, text: &str, at: &mut usize| {
+            let len = text.chars().count();
+            parts.push((field, value, *at, len));
+            *at += len + 1;
+        };
+        part("key", 0, &r.key, &mut at);
+        part("title", 0, &r.title, &mut at);
+        for (i, a) in r.authors.iter().enumerate() {
+            part("authors", i, a, &mut at);
+        }
+        if r.authors.is_empty() {
+            at += 1;
+        }
+        part("year", 0, &year, &mut at);
+        for (i, t) in r.tags.iter().enumerate() {
+            part("tags", i, t, &mut at);
+        }
+        let hay = format!("{} {} {} {} {}", r.key, r.title, r.authors.join(" "), year, r.tags.join(" "));
+        for word in words(&q.free) {
+            let Some(indices) = word.split('|').find_map(|alt| self.indices(alt, &hay)) else { continue };
+            for index in indices.into_iter().map(|i| i as usize) {
+                if let Some(&(field, value, start, _)) = parts.iter().find(|(_, _, start, len)| (*start..start + len).contains(&index)) {
+                    found.push(FieldHit { field: field.into(), value, indices: vec![(index - start) as u32] });
+                }
+            }
+        }
+        found.sort_by(|a, b| (&a.field, a.value).cmp(&(&b.field, b.value)));
+        let mut merged: Vec<FieldHit> = Vec::new();
+        for hit in found {
+            match merged.last_mut() {
+                Some(last) if last.field == hit.field && last.value == hit.value => last.indices.extend(hit.indices),
+                _ => merged.push(hit),
+            }
+        }
+        for hit in &mut merged {
+            hit.indices.sort_unstable();
+            hit.indices.dedup();
+        }
+        merged
+    }
+
+    /// Whether a `text:` term of the query found its words in the PDF text of `r`; the paper may match for other reasons too. Plain words never search the PDF text.
+    pub fn text_matched(&self, q: &Query, r: &Ref) -> bool {
+        let text = self.texts.get(&r.key).map_or("", String::as_str);
+        let found = |value: &str| !value.starts_with('!') && value.split('|').any(|alt| {
+            let alt = alt.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+            !alt.is_empty() && text.contains(&alt)
+        });
+        q.fields.iter().any(|(name, value)| name == "text" && found(value))
     }
 
     pub fn fuzzy(&mut self, needle: &str, hay: &str) -> bool {
@@ -280,5 +425,49 @@ mod tests {
         assert!(s.matches(&parse("text:multi-robot"), &r));
         assert!(s.matches(&parse("text:dogs|robot"), &r));
         assert!(!s.matches(&parse("text:!robot"), &r));
+    }
+
+    #[test]
+    fn indices_are_char_positions_of_the_match() {
+        let mut s = Searcher::new();
+        assert_eq!(s.indices("dplearn", "Deep Learning"), Some(vec![0, 3, 5, 6, 7, 8, 9]));
+        assert_eq!(s.indices("'learn", "Deep Learning"), Some(vec![5, 6, 7, 8, 9]));
+        assert_eq!(s.indices("^deep", "Deep Learning"), Some(vec![0, 1, 2, 3]));
+        assert_eq!(s.indices("xyz", "Deep Learning"), None);
+        assert_eq!(s.indices("mod", "Güçlü modeller"), Some(vec![6, 7, 8]));
+    }
+
+    #[test]
+    fn hits_cover_title_first_author_and_year_only() {
+        let r = Ref { key: "k1".into(), title: "Deep Learning".into(), authors: vec!["Smith, John".into()], year: Some(2016), tags: vec!["ml".into()], ..Default::default() };
+        let mut s = Searcher::new();
+        let hits = s.hits(&parse("smth title:deep 2016"), &r);
+        assert_eq!((hits.title, hits.author, hits.year), (vec![0, 1, 2, 3], vec![0, 1, 3, 4], vec![0, 1, 2, 3]));
+        assert_eq!(s.hits(&parse("!deep"), &r), Hits::default());
+        assert_eq!(s.hits(&parse("tag:ml text:deep doi:x"), &r), Hits::default());
+    }
+
+    #[test]
+    fn text_matches_are_reported_apart_from_the_columns() {
+        let r = Ref { key: "k".into(), title: "Cats".into(), ..Default::default() };
+        let mut s = Searcher::new();
+        s.add_text("k", "Multi-robot Swarm exploration");
+        assert!(s.text_matched(&parse("text:swarm"), &r));
+        assert!(s.hits(&parse("cats text:swarm"), &r).text);
+        assert!(!s.text_matched(&parse("text:!swarm"), &r));
+        assert!(!s.text_matched(&parse("text:dogs"), &r));
+        assert!(!s.text_matched(&parse("cats"), &r));
+        assert!(s.text_matched(&parse("cats text:SWARM"), &r));
+        assert!(!s.text_matched(&parse("swarm"), &r));
+    }
+
+    #[test]
+    fn field_hits_name_each_value_the_search_used() {
+        let r = Ref { key: "k1".into(), title: "Deep Learning".into(), authors: vec!["Doe, Jane".into(), "Smith, John".into()], year: Some(2016), tags: vec!["ml".into(), "vision".into()], status: "Read".into(), ..Default::default() };
+        let mut s = Searcher::new();
+        let hit = |field: &str, value: usize, indices: &[u32]| FieldHit { field: field.into(), value, indices: indices.to_vec() };
+        assert_eq!(s.field_hits(&parse("tag:vis status:^re"), &r), vec![hit("status", 0, &[0, 1]), hit("tags", 1, &[0, 1, 2])]);
+        assert_eq!(s.field_hits(&parse("smth"), &r), vec![hit("authors", 1, &[0, 1, 3, 4])]);
+        assert_eq!(s.field_hits(&parse("!deep text:deep"), &r), vec![]);
     }
 }
