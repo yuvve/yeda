@@ -2635,7 +2635,10 @@ impl App {
             }
             None => (field::Kind::Text, Vec::new()),
         };
-        self.edit = Some(Edit::new(&form.values[form.sel], kind, options, at_start));
+        let value = &form.values[form.sel];
+        let or = kind == field::Kind::Segments && !at_start && !value.trim().is_empty() && !value.trim_end().ends_with('|');
+        let value = if or { format!("{}|", value.trim_end()) } else { value.clone() };
+        self.edit = Some(Edit::new(&value, kind, options, at_start));
     }
 
     fn filter_key(&mut self, k: KeyEvent) {
@@ -2647,7 +2650,7 @@ impl App {
             let save = matches!(&done, Done::Save(_));
             match done {
                 Done::Commit(value) | Done::Save(value) => {
-                    form.values[i] = value;
+                    form.values[i] = if i < FILTER_FIELDS.len() { value.trim_end_matches(|c: char| c == '|' || c.is_whitespace()).to_owned() } else { value };
                     self.edit = None;
                     if save { self.apply_filter(); }
                 }
@@ -6278,6 +6281,21 @@ columns = ["group"]
         app.on_key(KeyCode::Char('n').into());
         assert!(app.mode == super::Mode::Secrets);
         assert_eq!(app.status, "cancelled");
+    }
+
+    #[test]
+    fn reopening_a_filled_filter_field_starts_a_new_alternative() {
+        let refs = [("a".into(), "title = \"A\"\nauthors = [\"Smith, Jane\"]\n".into())];
+        let lib = yeda_core::library::Library::parse(None, None, refs, None).unwrap();
+        let mut app = super::App::new("/tmp".into(), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
+        let mut values = vec![String::new(); 9];
+        values[0] = "smith".into();
+        app.form = Some(super::FilterForm { values, sel: 0, other: Vec::new() });
+        app.mode = super::Mode::Filter;
+        app.on_key(KeyCode::Enter.into());
+        assert_eq!(app.edit.as_ref().unwrap().buf, "smith|");
+        app.on_key(KeyCode::Enter.into());
+        assert_eq!(app.form.as_ref().unwrap().values[0], "smith", "an empty alternative is dropped");
     }
 
     #[test]

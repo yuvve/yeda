@@ -2,6 +2,9 @@ use crate::app::edit_line;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use yeda_core::search::Searcher;
 
+/// Half the options `draw_options` shows at once.
+const HALF_PAGE: usize = 4;
+
 #[derive(Clone)]
 pub struct Opt {
     pub label: String,
@@ -102,6 +105,12 @@ impl Edit {
             (KeyCode::Down, _) | (KeyCode::Char('n'), true) if len > 0 => {
                 self.sel = Some(self.sel.map_or(0, |i| (i + 1) % len));
             }
+            (KeyCode::PageDown, _) | (KeyCode::Char('d'), true) if len > 0 => {
+                self.sel = Some((self.sel.unwrap_or(0) + HALF_PAGE).min(len - 1));
+            }
+            (KeyCode::PageUp, _) | (KeyCode::Char('u'), true) if len > 0 => {
+                self.sel = Some(self.sel.unwrap_or(0).saturating_sub(HALF_PAGE));
+            }
             (KeyCode::Tab, false) if !k.modifiers.contains(KeyModifiers::SHIFT) => {
                 if let Some(value) = self.option(true) {
                     self.buf = value;
@@ -176,6 +185,18 @@ mod tests {
         let mut edit = Edit::new("", Kind::Pick, options(), false);
         key(&mut edit, KeyCode::Char('z'));
         assert_eq!(key(&mut edit, KeyCode::Enter), Done::Stay);
+    }
+
+    #[test]
+    fn half_pages_move_through_the_options_without_wrapping() {
+        let many: Vec<Opt> = (0..10).map(|i| Opt { value: format!("o{i}"), label: format!("o{i}") }).collect();
+        let mut edit = Edit::new("", Kind::Free, many, false);
+        key(&mut edit, KeyCode::PageDown);
+        key(&mut edit, KeyCode::PageDown);
+        key(&mut edit, KeyCode::PageDown);
+        assert_eq!(edit.sel, Some(9));
+        key(&mut edit, KeyCode::PageUp);
+        assert_eq!(edit.sel, Some(5));
     }
 
     #[test]
