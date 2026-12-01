@@ -138,6 +138,8 @@ pub struct Hits {
     pub title: Vec<u32>,
     pub author: Vec<u32>,
     pub year: Vec<u32>,
+    /// Some `text:` term matched the paper's PDF text, which no list column shows.
+    pub text: bool,
 }
 
 /// Where a query matched one value of a reference field, as char indices. `field` is the name the
@@ -214,6 +216,7 @@ impl Searcher {
             hit.sort_unstable();
             hit.dedup();
         }
+        hits.text = self.text_matched(q, r);
         hits
     }
 
@@ -279,6 +282,17 @@ impl Searcher {
             hit.indices.dedup();
         }
         merged
+    }
+
+    /// Whether `r` is in the results because a `text:` term (not a negated or empty one) found its words in the PDF text.
+    pub fn text_matched(&self, q: &Query, r: &Ref) -> bool {
+        let text = self.texts.get(&r.key).map_or("", String::as_str);
+        q.fields.iter().any(|(name, value)| {
+            name == "text"
+                && !value.is_empty()
+                && !value.starts_with('!')
+                && value.split('|').any(|alt| text.contains(&alt.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()))
+        })
     }
 
     pub fn fuzzy(&mut self, needle: &str, hay: &str) -> bool {
@@ -432,6 +446,18 @@ mod tests {
         assert_eq!((hits.title, hits.author, hits.year), (vec![0, 1, 2, 3], vec![0, 1, 3, 4], vec![0, 1, 2, 3]));
         assert_eq!(s.hits(&parse("!deep"), &r), Hits::default());
         assert_eq!(s.hits(&parse("tag:ml text:deep doi:x"), &r), Hits::default());
+    }
+
+    #[test]
+    fn text_matches_are_reported_apart_from_the_columns() {
+        let r = Ref { key: "k".into(), title: "Cats".into(), ..Default::default() };
+        let mut s = Searcher::new();
+        s.add_text("k", "Multi-robot Swarm exploration");
+        assert!(s.text_matched(&parse("text:swarm"), &r));
+        assert!(s.hits(&parse("cats text:swarm"), &r).text);
+        assert!(!s.text_matched(&parse("text:!swarm"), &r));
+        assert!(!s.text_matched(&parse("text:dogs"), &r));
+        assert!(!s.text_matched(&parse("cats"), &r));
     }
 
     #[test]

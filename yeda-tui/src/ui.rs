@@ -119,6 +119,9 @@ fn row(r: &Ref, lib: &Library, marked: bool, hits: &Hits) -> Line<'static> {
         spans.push(Span::styled("●", tag_style(lib, t)));
     }
     spans.push(Span::raw(" "));
+    if hits.text {
+        spans.push(Span::styled("¶ ", Style::new().fg(Color::Cyan).bold()));
+    }
     spans.extend(hit_spans(&r.title, &hits.title, Style::new()));
     Line::from(spans)
 }
@@ -138,7 +141,7 @@ fn hits_of<'a>(hits: &'a [FieldHit], field: &str, value: usize) -> &'a [u32] {
     hits.iter().find(|h| h.field == field && h.value == value).map_or(&[], |h| &h.indices)
 }
 
-fn details(r: &Ref, lib: &Library, hits: &[FieldHit]) -> Text<'static> {
+fn details(r: &Ref, lib: &Library, hits: &[FieldHit], text_match: bool) -> Text<'static> {
     let mut rows: Vec<(String, Vec<Span<'static>>)> = Vec::new();
     let mut lines = vec![Line::from(hit_spans(&r.title, hits_of(hits, "title", 0), Style::new().bold())), Line::default()];
     let single = |name: &str, text: String| hit_spans(&text, hits_of(hits, name, 0), Style::new());
@@ -150,6 +153,9 @@ fn details(r: &Ref, lib: &Library, hits: &[FieldHit]) -> Text<'static> {
             .collect()
     };
     field(&mut rows, "key", single("key", r.key.clone()));
+    if text_match {
+        rows.push(("fulltext".into(), vec![Span::styled("matched in the PDF text", Style::new().fg(Color::Cyan))]));
+    }
     field(&mut rows, "type", single("type", r.kind.clone()));
     field(&mut rows, "authors", joined("authors", &r.authors, "; ", &|_| Style::new()));
     field(&mut rows, "year", single("year", r.year.map(|y| y.to_string()).unwrap_or_default()));
@@ -462,7 +468,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             Some(&i) => {
                 let r = &app.lib.refs[i];
                 let hits = query.as_ref().map_or_else(Vec::new, |q| app.searcher.field_hits(q, r));
-                details(r, &app.lib, &hits)
+                let text_match = query.as_ref().is_some_and(|q| app.searcher.text_matched(q, r));
+                details(r, &app.lib, &hits, text_match)
             }
             None => Text::default(),
         };
@@ -2014,5 +2021,22 @@ mod tests {
         for (above, below) in [("All", "S1"), ("S1", "c1"), ("c1", "#t1")] {
             assert_eq!(at(below), at(above) + 2, "{above} / {below}");
         }
+    }
+
+    #[test]
+    fn a_fulltext_match_is_marked_on_the_row_and_in_the_details() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent};
+        let lib = yeda_core::library::Library::parse(None, None, [("a".to_string(), "title = \"Cats\"\n".to_string()), ("b".to_string(), "title = \"Dogs\"\n".to_string())], None).unwrap();
+        let mut app = crate::app::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
+        app.searcher.add_text("a", "robot swarm exploration");
+        for key in "/text:swarm".chars().map(KeyCode::Char).chain([KeyCode::Enter]) {
+            app.on_key(KeyEvent::from(key));
+        }
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 20)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        let rows = lines(&terminal);
+        assert!(rows.iter().any(|l| l.contains("¶ Cats")), "{rows:#?}");
+        assert!(rows.iter().any(|l| l.contains("matched in the PDF text")));
+        assert!(!rows.iter().any(|l| l.contains("Dogs")));
     }
 }
