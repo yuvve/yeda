@@ -5646,6 +5646,38 @@ mod tests {
     }
 
     #[test]
+    fn discover_runs_when_the_oauth_credential_arrives() {
+        let mut app = plain_app();
+        app.lib = yeda_core::library::Library::parse(Some(r#"
+            [providers.p]
+            protocol = "responses"
+            base_url = "https://[::1]/v1"
+            auth = "oauth"
+            sign_in = "chatgpt"
+            [llm.test]
+            provider = "p"
+            model = "m"
+        "#), None, [], None).unwrap();
+        let account = yeda_secrets::provider_account("p", "https://[::1]/v1");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pending = super::PendingSecret {
+            account: account.clone(),
+            label: String::new(),
+            retry: super::Retry::Command("discover robots swarm".into()),
+        };
+        app.secret_lookup = Some(super::SecretLookup { pending, on_missing: super::OnMissing::Ask, confirmed: false, rx });
+        app.status = super::SECRET_WAIT.into();
+        tx.send(Ok(Some("test-access-token".into()))).unwrap();
+
+        app.poll_secret();
+
+        assert!(app.secret_lookup.is_none());
+        assert_eq!(app.secrets.get(&account).map(String::as_str), Some("test-access-token"));
+        assert!(app.discover_job.is_some());
+        assert_ne!(app.status, super::SECRET_WAIT);
+    }
+
+    #[test]
     fn a_missing_optional_secret_is_remembered_and_the_command_runs_without_it() {
         let mut app = plain_app();
         let (tx, rx) = std::sync::mpsc::channel();
