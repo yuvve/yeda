@@ -130,7 +130,7 @@ impl Edit {
             }
             (code, _) if matches!(code, KeyCode::Char(_) if !ctrl)
                 || matches!(code, KeyCode::Backspace | KeyCode::Delete)
-                || ctrl && matches!(code, KeyCode::Char('u' | 'w')) =>
+                || ctrl && matches!(code, KeyCode::Char('u' | 'w' | 'h')) =>
             {
                 if edit_line(&mut self.buf, &mut self.back, code, ctrl) {
                     self.typed = true;

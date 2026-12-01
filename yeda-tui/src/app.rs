@@ -147,10 +147,8 @@ pub(crate) fn edit_line(buf: &mut String, back: &mut usize, code: KeyCode, ctrl:
     let at = buf.char_indices().nth(len - *back).map_or(buf.len(), |(i, _)| i);
     match code {
         KeyCode::Char('u') if ctrl => buf.replace_range(..at, ""),
-        KeyCode::Char('w') if ctrl => {
-            let keep = buf[..at].trim_end().rfind(' ').map_or(0, |i| i + 1);
-            buf.replace_range(keep..at, "");
-        }
+        KeyCode::Char('w' | 'h') if ctrl => delete_word(buf, at),
+        KeyCode::Backspace if ctrl => delete_word(buf, at),
         KeyCode::Char('a') if ctrl => *back = len,
         KeyCode::Char('e') if ctrl => *back = 0,
         KeyCode::Char(_) if ctrl => {}
@@ -173,6 +171,11 @@ pub(crate) fn edit_line(buf: &mut String, back: &mut usize, code: KeyCode, ctrl:
         _ => return false,
     }
     true
+}
+
+fn delete_word(buf: &mut String, at: usize) {
+    let keep = buf[..at].trim_end().rfind(' ').map_or(0, |i| i + 1);
+    buf.replace_range(keep..at, "");
 }
 
 /// `s` without one pair of surrounding quotes, as a path copied from a shell has.
