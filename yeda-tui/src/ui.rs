@@ -192,6 +192,7 @@ fn draw_annotations(f: &mut Frame, app: &mut App, area: Rect) {
             ]))
         })
         .collect();
+    let items = striped(items, app.stripe);
     let title = format!("Annotations ({})", app.annots.len());
     let mut state = ListState::default().with_selected(Some(app.annot_sel));
     f.render_stateful_widget(
@@ -395,6 +396,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
             ListItem::new(label(filter, &app.lib, &hits))
         })
         .collect();
+    let items = striped(items, app.stripe);
     let title = if app.side_query.is_empty() { "Library".into() } else { format!("Library /{}", app.side_query) };
     let mut state = ListState::default().with_selected(Some(app.side_sel));
     f.render_stateful_widget(List::new(items).block(block(title, app.pane == Pane::Sidebar)).highlight_style(hl), side, &mut state);
@@ -692,6 +694,11 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
     }
 }
 
+/// `items` with every other one shaded.
+fn striped(items: Vec<ListItem<'_>>, bg: Option<Color>) -> Vec<ListItem<'_>> {
+    items.into_iter().enumerate().map(|(i, item)| item.style(stripe(bg, i))).collect()
+}
+
 /// ✓ found in OpenAlex, ◎ already in the library.
 fn draw_found(f: &mut Frame, app: &App, main: Rect) {
     let area = popup(main, main.width.saturating_sub(4).min(120), main.height.saturating_sub(2));
@@ -747,6 +754,7 @@ fn draw_secrets(f: &mut Frame, app: &App, main: Rect) {
             ListItem::new(Line::from(vec![Span::raw(format!("{:<width$}  ", s.label)), Span::styled(s.status.clone(), style)]))
         })
         .collect();
+    let items = striped(items, app.stripe);
     let lines = items.iter().map(ListItem::width).max().unwrap_or(0) as u16;
     let area = popup(main, lines.max(48) + 2, items.len() as u16 + 2);
     let title = if app.mode == Mode::Confirm { " y deletes · any other key cancels " } else { " Secrets · Enter set · dd remove · Esc close " };
@@ -823,6 +831,7 @@ fn draw_setup_pick(f: &mut Frame, app: &App, main: Rect) {
             ListItem::new(Line::from(spans))
         })
         .collect();
+    let items = striped(items, app.stripe);
     let lines = items.iter().map(ListItem::width).max().unwrap_or(0) as u16;
     let hint = match (app.mode, picker.kind) {
         (Mode::Confirm, _) => " y deletes · any other key cancels ",
@@ -1174,7 +1183,7 @@ pub(crate) fn draw_options(f: &mut Frame, edit: &field::Edit, row: Rect, limit: 
 
 fn draw_history(f: &mut Frame, app: &App, main: Rect) {
     let width = main.width.saturating_sub(4).min(100);
-    let items: Vec<ListItem> = app.history_matches().into_iter().map(|c| ListItem::new(format!(":{c}"))).collect();
+    let items = striped(app.history_matches().into_iter().map(|c| ListItem::new(format!(":{c}"))).collect(), app.stripe);
     let height = (items.len().max(1) as u16 + 2).min(main.height.saturating_sub(2));
     let area = popup(main, width, height);
     f.render_widget(Clear, area);
@@ -1279,6 +1288,7 @@ fn draw_diff(f: &mut Frame, app: &App, main: Rect) {
             ListItem::new(Line::from(vec![marked, Span::styled(format!("{} ", c.status), Style::new().fg(color).bold()), Span::styled(c.path.clone(), Style::new().fg(color))]))
         })
         .collect();
+    let items = striped(items, app.stripe);
     let lines: Vec<Line> = v
         .text
         .lines()
@@ -1578,6 +1588,7 @@ fn draw_clusters(f: &mut Frame, app: &mut App, area: Rect) {
         }
     };
     let items: Vec<ListItem> = near.iter().map(|&i| ListItem::new(row(i))).collect();
+    let items = striped(items, app.stripe);
     let mut title: Vec<Span> = Vec::new();
     for (all, name) in [(false, "Linked"), (true, "All")] {
         let span = Span::raw(format!(" {name} "));
@@ -1715,6 +1726,7 @@ fn draw_graph(f: &mut Frame, app: &mut App, area: Rect) {
         format!("{mark:<4}{} {year:4} {:>6} {:<12.12} {}", marker(n), n.cited_by, n.first_author, n.title)
     };
     let items: Vec<ListItem> = near.iter().map(|(mark, i)| ListItem::new(row(mark, &g.nodes[*i]))).collect();
+    let items = striped(items, app.stripe);
     let mut title: Vec<Span> = Vec::new();
     for tab in GraphTab::ALL {
         let span = Span::raw(format!(" {} ", tab.name()));
