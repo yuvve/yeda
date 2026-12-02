@@ -37,6 +37,12 @@ box = { kind = "dropbox", folder = "pdfs" }
 
 Each device also has its own config, whose `[locations]` may give a location a different folder on that device: `~/.config/yeda/config.toml` on the desktop, the app's settings on Android.
 
+## Fetching PDFs
+
+`[fulltext.patterns]` in `yeda.toml` maps DOI prefixes to PDF URLs containing `{doi}`. These are tried before the built-in publisher URLs.
+
+On Linux, the fetch window can sign in to a library proxy that omits an intermediate TLS certificate. It still rejects certificates that cannot be verified for the site.
+
 ## LLMs
 
 LLM features use a profile from `yeda.toml`: a provider and a model. `:setup llm` opens Providers, Profiles and Defaults.
