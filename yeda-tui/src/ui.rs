@@ -582,12 +582,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let anchor = if list.is_empty() { main } else { list };
     if let Some(c) = &app.chooser {
         let height = (c.options.len().min(10) as u16 + 2).min(bar.y);
-        let hint = if c.kind == PickKind::Tags {
-            " Enter toggle · Ctrl-A new tag · / filter · Ctrl-S save · Esc cancel "
-        } else if c.kind == PickKind::AddTo {
-            " Enter add · Ctrl-A new collection · / filter · Esc cancel "
-        } else {
-            " Enter move · Ctrl-A new collection · / filter · Esc cancel "
+        let hint = match c.kind {
+            PickKind::Tags => " Enter toggle · Ctrl-A new tag · / filter · Ctrl-S save · Esc cancel ",
+            PickKind::AddTags => " Enter toggle · Ctrl-A new tag · / filter · Ctrl-S add · Esc cancel ",
+            PickKind::AddTo => " Enter pick · Ctrl-A new collection · / filter · Esc cancel ",
+            PickKind::Move => " Enter move · Ctrl-A new collection · / filter · Esc cancel ",
         };
         let width = anchor.width.max(hint.chars().count() as u16 + 2).min(main.width);
         let area = Rect::new(anchor.x.min(main.right() - width), bar.y - height, width, height);
@@ -1250,7 +1249,10 @@ fn centered(heights: &[usize], sel: usize, height: usize) -> usize {
 
 fn chooser_label(c: &Chooser) -> String {
     match c.kind {
-        PickKind::Tags => format!("tags: {}", c.tags.iter().map(|t| format!("[{t}]")).collect::<Vec<_>>().join(" ")),
+        PickKind::Tags | PickKind::AddTags => {
+            let label = if c.kind == PickKind::AddTags { "add with tags" } else { "tags" };
+            format!("{label}: {}", c.tags.iter().map(|t| format!("[{t}]")).collect::<Vec<_>>().join(" "))
+        }
         PickKind::Move => "move to collection".into(),
         PickKind::AddTo => "add to collection".into(),
     }
@@ -1277,7 +1279,7 @@ fn prompt_parts(app: &App) -> Option<(String, String)> {
         Mode::Pick => {
             let c = app.chooser.as_ref()?;
             match c.typing? {
-                Typing::Name => (format!("new {}: ", if c.kind == PickKind::Tags { "tag" } else { "collection" }), input()),
+                Typing::Name => (format!("new {}: ", if matches!(c.kind, PickKind::Tags | PickKind::AddTags) { "tag" } else { "collection" }), input()),
                 Typing::Filter => (format!("{} /", chooser_label(c)), input()),
             }
         }
@@ -1756,7 +1758,18 @@ fn draw_graph(f: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.pane == Pane::Right;
     let v = app.graph.as_mut().unwrap();
     let near = v.entries();
-    let list_height = (near.len() as u16 + 3).clamp(5, area.height / 2);
+    let blocks: Vec<Vec<Line<'static>>> = near.iter().map(|(mark, i)| {
+        let n = &v.graph.nodes[*i];
+        let year = n.year.map(|y| y.to_string()).unwrap_or_default();
+        let prefix = format!("{mark:<4}{} {year:4} {:>6} {:<12.12} ", marker(n), n.cited_by, n.first_author);
+        let gutter = if v.marked.contains(&n.id) { Span::styled("▌", Style::new().fg(Color::Yellow)) } else { Span::raw(" ") };
+        let indent = 1 + prefix.chars().count();
+        let width = (area.width as usize).saturating_sub(2 + indent).max(10);
+        let mut lines = wrapped(&n.title, width).into_iter();
+        let first = Line::from(vec![gutter, Span::raw(format!("{prefix}{}", lines.next().unwrap()))]);
+        std::iter::once(first).chain(lines.map(|line| Line::raw(format!("{:indent$}{line}", "")))).collect()
+    }).collect();
+    let list_height = (blocks.iter().map(Vec::len).sum::<usize>() + 3).clamp(5, (area.height / 2) as usize) as u16;
     let [top, bottom] = Layout::vertical([Constraint::Min(6), Constraint::Length(list_height)]).areas(area);
     let g = &v.graph;
     let picked = near.get(v.nbr).map(|&(_, j)| j).filter(|_| focused);
@@ -1868,12 +1881,13 @@ fn draw_graph(f: &mut Frame, app: &mut App, area: Rect) {
         });
     f.render_widget(canvas, top);
 
-    let row = |mark: &str, n: &yeda_core::graph::Node| {
-        let year = n.year.map(|y| y.to_string()).unwrap_or_default();
-        format!("{mark:<4}{} {year:4} {:>6} {:<12.12} {}", marker(n), n.cited_by, n.first_author, n.title)
-    };
-    let items: Vec<ListItem> = near.iter().map(|(mark, i)| ListItem::new(row(mark, &g.nodes[*i]))).collect();
-    let items = striped(items, app.stripe);
+    let inner_height = bottom.height.saturating_sub(2) as usize;
+    // Ratatui skips entire items that are taller than the viewport.
+    let heights: Vec<_> = blocks.iter().map(|lines| lines.len().min(inner_height)).collect();
+    let items = striped(blocks.into_iter().map(|mut lines| {
+        lines.truncate(inner_height);
+        ListItem::new(lines)
+    }).collect(), app.stripe);
     let mut title: Vec<Span> = Vec::new();
     for tab in GraphTab::ALL {
         let span = Span::raw(format!(" {} ", tab.name()));
@@ -1884,13 +1898,34 @@ fn draw_graph(f: &mut Frame, app: &mut App, area: Rect) {
         };
         title.push(if tab == v.tab { span.reversed() } else { span.dim() });
     }
+    if !v.marked.is_empty() {
+        title.push(Span::raw(format!(" · {} marked · v mark", v.marked.len())));
+    }
     let order = if v.by_year { "year" } else { "citations" };
     title.push(Span::raw(format!(" · Tab · by {order} (s) · {} {} ", marker(&g.nodes[v.sel]), node_label(&g.nodes[v.sel]))));
-    let mut state = ListState::default().with_selected(focused.then_some(v.nbr));
+    // Start at an offset that includes the selection so rendering and hit-testing fit the same items.
+    let selected = focused.then_some(v.nbr).filter(|&i| i < heights.len());
+    let offset = selected.map_or(0, |i| {
+        let mut room = inner_height - heights[i];
+        i - heights[..i].iter().rev().take_while(|&&h| {
+            if h > room { return false; }
+            room -= h;
+            true
+        }).count()
+    });
+    let mut state = ListState::default().with_offset(offset).with_selected(selected);
     let border = if focused { Style::new().fg(Color::Cyan) } else { Style::new() };
     let list = List::new(items).block(Block::bordered().title(Line::from(title)).border_style(border)).highlight_style(Style::new().add_modifier(Modifier::REVERSED));
     f.render_stateful_widget(list, bottom, &mut state);
-    clickable(app, Pane::Right, bottom, Some(state.offset()));
+    let rows = &mut app.graph.as_mut().unwrap().row_item;
+    rows.clear();
+    for (i, &h) in heights.iter().enumerate().skip(state.offset()) {
+        if rows.len() + h > inner_height {
+            break;
+        }
+        rows.resize(rows.len() + h, i);
+    }
+    clickable(app, Pane::Right, bottom, Some(0));
 }
 
 #[cfg(test)]
@@ -2036,6 +2071,26 @@ mod tests {
         for word in why.iter().chain(&title) {
             assert!(shown.contains(word.as_str()), "missing {word}");
         }
+    }
+
+    #[test]
+    fn the_graph_list_wraps_long_titles() {
+        use crate::app::tests::{graph_app, graph_seed};
+        use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let title: Vec<_> = (0..30).map(|i| format!("name{i:02}")).collect();
+        let mut app = graph_app(vec![graph_seed("A", &title.join(" "), 2), graph_seed("B", "Other paper", 1)]);
+        app.focus = false;
+        app.graph.as_mut().unwrap().nbr = 1;
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 40)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        let shown = screen(&terminal);
+        for word in title {
+            assert!(shown.contains(&word), "missing {word}");
+        }
+        assert_eq!(app.graph.as_ref().unwrap().row_item.get(1), Some(&0));
+        let (_, area, _) = *app.clickable.last().unwrap();
+        app.on_mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: area.x, row: area.y + 1, modifiers: KeyModifiers::NONE });
+        assert_eq!(app.graph.as_ref().unwrap().nbr, 0);
     }
 
     #[test]

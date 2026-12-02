@@ -28,7 +28,7 @@ EXACT MATCHES
 FIELDS
 
   name:value searches only one field:
-    author  title  year  doi  type  tag  coll (collection)  key  status
+    author  title  year  doi  type  tag  coll (collection)  key  status  pdf
   Any other field in a reference file also works (journal:, publisher:,
   abstract:, ...), as does any table column.
 
@@ -36,6 +36,7 @@ FIELDS
     coll:^thesis              in "thesis" or any sub-collection of it
     year:2023|2024|2025       years are text, so list them; there are no ranges
     doi:""                    the field is empty: references without a DOI
+    pdf:no                    references without a PDF (pdf:yes: with one)
 
   text: searches the text of the reference's PDFs. It matches exactly
   rather than fuzzily, ignoring case and line breaks:
@@ -62,7 +63,7 @@ FIELDS
 FILTER  ( f )
 
   A form with one box per field (author, title, year, tag, collection,
-  status, type, DOI) plus free text. It edits the same query as /, so
+  status, type, DOI, PDF) plus free text. It edits the same query as /, so
   everything above works inside the boxes, | and ! included. Enter opens a
   field, dd clears it, Ctrl-X clears all fields, Ctrl-S applies the filter
   and Esc closes without applying.
@@ -124,10 +125,13 @@ CITATION GRAPH  ( :graph [citations] )
   it a seed (⊙ if it wasn't one; the starting seeds are ⊚): the graph is
   rebuilt with its citing works, its full reference list and everything
   ranked over all seeds. The next :graph starts over; what was fetched stays
-  cached. Exploring never adds to the library; a does. j/k pick a paper,
-  Enter opens it, Backspace goes back, a adds it by DOI, o opens its DOI in
-  the browser, N shows only the selected paper and its direct links (again
-  for all), and Esc (or q anywhere, or :graph close) closes the graph.
+  cached. Long titles wrap in the list. j/k pick a paper, Enter opens it,
+  Backspace goes back, and v marks one paper. V marks a range as you move;
+  V or Enter finishes the range, and Esc cancels it. a adds the marked
+  papers (or the picked one) by DOI and leaves the graph focused. o opens a
+  paper's DOI in the browser, and N shows only the selected paper and its
+  direct links (again for all). Esc outside a range, q, or :graph close
+  closes the graph.
 
   A busy year takes up to four rows, and labels go to the most important
   papers first: the selected one, the picked one, the listed ones, the
@@ -261,6 +265,9 @@ THE COMMAND LINE  ( : )
   In the tag picker (t), Enter toggles the selected tag and Ctrl-A names
   a new one. Ctrl-S saves the tags; Esc cancels. In collection pickers,
   Enter picks a collection and Ctrl-A names a new one. / filters either list.
+  When adding references, Enter picks a collection and opens the tag picker.
+  Ctrl-S there adds the references with the picked tags; Esc cancels the add.
+  Picked tags are also appended to references already in the library.
 
   In an existing provider's form, leave the key blank to keep the stored key.
   Renaming the provider renames it in every profile that uses it. Changing the

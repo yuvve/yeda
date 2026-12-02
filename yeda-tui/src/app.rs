@@ -287,6 +287,10 @@ pub struct GraphView {
     seeds: Vec<String>,
     opened: Vec<String>,
     explored: Vec<String>,
+    /// Marks follow work ids when a rebuild renumbers the nodes.
+    pub marked: BTreeSet<String>,
+    visual: Option<(usize, BTreeSet<String>)>,
+    pub row_item: Vec<usize>,
 }
 
 /// What the list under the graph shows.
@@ -321,6 +325,13 @@ impl GraphTab {
 }
 
 impl GraphView {
+    fn extend_visual(&mut self, entries: &[(String, usize)]) {
+        let Some((anchor, base)) = &self.visual else { return };
+        let (first, last) = (self.nbr.min(*anchor), self.nbr.max(*anchor));
+        self.marked.clone_from(base);
+        self.marked.extend(entries.iter().take(last + 1).skip(first).map(|&(_, i)| self.graph.nodes[i].id.clone()));
+    }
+
     /// The current tab's papers, as `(mark, node)`, by global citations or year; the top lists
     /// mark how many seeds each is cited by (▲) or cites (▼), co-cited papers how many works cite both (×).
     pub fn entries(&self) -> Vec<(String, usize)> {
@@ -441,8 +452,11 @@ pub struct Batch {
     step: undo::Step,
     /// The collection new references go into.
     collection: Option<String>,
+    tags: Vec<String>,
     /// Whether references already in the library join `collection` too (`:add --to`).
     join_existing: bool,
+    /// Graph adds leave the graph focused instead of showing the result in the reference list.
+    keep_view: bool,
     /// Mark what the batch added or found, so the next command of a `:do` plan acts on it.
     mark_result: bool,
     todo: std::collections::VecDeque<String>,
@@ -450,6 +464,13 @@ pub struct Batch {
     added: Vec<String>,
     existed: Vec<String>,
     failed: Vec<(String, String)>,
+}
+
+struct PendingAdd {
+    ids: String,
+    back: Mode,
+    collection: Option<String>,
+    tags: Vec<String>,
 }
 
 pub enum Job {
@@ -464,8 +485,10 @@ pub enum Job {
 pub enum PickKind {
     Tags,
     Move,
-    /// The collection the identifiers in `App::pending_add` go into.
+    /// First step when adding identifiers interactively.
     AddTo,
+    /// Tags to apply, including to identifiers already in the library.
+    AddTags,
 }
 
 #[derive(Clone, PartialEq)]
@@ -475,10 +498,8 @@ pub enum Pick {
     Unfile,
 }
 
-/// Dropdown for editing the selected reference's tags or moving it to a collection.
 pub struct Chooser {
     pub kind: PickKind,
-    /// The tags shared by all targets, with staged additions and removals.
     pub tags: Vec<String>,
     initial: Vec<String>,
     pub options: Vec<ChooserOption>,
@@ -591,8 +612,7 @@ pub struct App {
     pub stripe: Option<Color>,
     summarizer: Option<Summarizer>,
     pub chooser: Option<Chooser>,
-    /// Identifiers to add once their collection is picked, and the mode to go back to.
-    pending_add: Option<(String, Mode)>,
+    pending_add: Option<PendingAdd>,
     pub right: RightView,
     pub table: Option<TableView>,
     pub cluster: Option<ClusterView>,
@@ -1212,7 +1232,20 @@ impl App {
                     _ => Pane::Sidebar,
                 }
             }
-            "graph-go" => self.graph_go(),
+            "graph-go" => {
+                if self.graph.as_mut().and_then(|g| g.visual.take()).is_none() {
+                    self.graph_go();
+                }
+            }
+            "graph-escape" => {
+                if let Some(g) = &mut self.graph
+                    && let Some((_, before)) = g.visual.take()
+                {
+                    g.marked = before;
+                } else {
+                    self.graph_command("close", false, "graph close");
+                }
+            }
             "graph-back" => self.graph_back(),
             "graph-tab" | "graph-tab-back" => {
                 if let Some(g) = &mut self.graph {
@@ -1220,15 +1253,40 @@ impl App {
                     let step = if name == "graph-tab" { 1 } else { GraphTab::ALL.len() - 1 };
                     g.tab = GraphTab::ALL[(at + step) % GraphTab::ALL.len()];
                     g.nbr = 0;
+                    g.visual = None;
                 }
             }
             "graph-sort" => {
                 if let Some(g) = &mut self.graph {
                     g.by_year = !g.by_year;
                     g.nbr = 0;
+                    g.visual = None;
                 }
             }
             "graph-add" => self.graph_add(),
+            "graph-mark" => {
+                if let Some(g) = &mut self.graph
+                    && let Some(&(_, i)) = g.entries().get(g.nbr)
+                {
+                    g.visual = None;
+                    let id = &g.graph.nodes[i].id;
+                    if !g.marked.remove(id) {
+                        g.marked.insert(id.clone());
+                    }
+                    self.step(1);
+                }
+            }
+            "graph-range" => {
+                if let Some(g) = &mut self.graph
+                    && g.visual.take().is_none()
+                {
+                    let entries = g.entries();
+                    if g.nbr < entries.len() {
+                        g.visual = Some((g.nbr, g.marked.clone()));
+                        g.extend_visual(&entries);
+                    }
+                }
+            }
             "graph-open" => self.graph_open(),
             "neighbourhood" => {
                 if let Some(g) = &mut self.graph {
@@ -1410,11 +1468,22 @@ impl App {
             "close-or-quit" if self.right == RightView::Annotations => self.back_to_details(),
             "close-or-quit" => self.quit = true,
             "add" if args.is_empty() => self.mode = Mode::Prompt(Prompt::Add),
-            "add" => match options(args, &["to"], &[]) {
-                Ok((opts, rest)) => match opts.get("to").and_then(|v| v.last()) {
-                    Some(to) => self.add_to(to, &rest),
-                    None => self.submit(Prompt::Add, args),
-                },
+            "add" => match options(args, &["to", "tag"], &[]) {
+                Ok((opts, rest)) => {
+                    let mut tags = Vec::new();
+                    for &tag in opts.get("tag").into_iter().flatten() {
+                        if !tags.iter().any(|t| t == tag) {
+                            tags.push(tag.to_owned());
+                        }
+                    }
+                    match opts.get("to").and_then(|v| v.last()) {
+                        Some(to) => self.add_to(to, tags, &rest),
+                        None if ids::split_ids(&rest).is_empty() => {
+                            self.status = "usage: :add [--to <collection>] [--tag <tag>]… <DOI, arXiv ID or ISBN …>".into();
+                        }
+                        None => self.begin_add(&rest, tags),
+                    }
+                }
                 Err(e) => self.status = format!("{e:#}"),
             },
             _ => return false,
@@ -1945,7 +2014,7 @@ impl App {
             Ok((_, setup::Setup::Reference(mut r))) => {
                 match form.old.as_deref().and_then(|k| self.lib.get(k)) {
                     Some(from) => {
-                        (r.tags, r.collections, r.status) = (from.tags.clone(), from.collections.clone(), from.status.clone());
+                        (r.collections, r.status) = (from.collections.clone(), from.status.clone());
                         // The Zotero key belongs to the original.
                         let kept = from.extra.iter().filter(|(k, _)| !setup::EXTRAS.contains(&k.as_str()) && *k != "zotero_key");
                         r.extra.extend(kept.map(|(k, v)| (k.clone(), v.clone())));
@@ -2922,16 +2991,18 @@ impl App {
     }
 
     fn open_chooser(&mut self, kind: PickKind) {
-        let targets = self.targets();
-        let tags: Vec<String> = match targets.first() {
-            Some(&first) => {
+        let tags = match kind {
+            PickKind::AddTo => vec![],
+            PickKind::AddTags => self.pending_add.as_mut().map(|p| std::mem::take(&mut p.tags)).unwrap_or_default(),
+            PickKind::Tags | PickKind::Move => {
+                let targets = self.targets();
+                let Some(&first) = targets.first() else { return self.status = "no reference selected".into() };
                 let refs = &self.lib.refs;
                 refs[first].tags.iter().filter(|t| targets.iter().all(|&i| refs[i].tags.contains(t))).cloned().collect()
             }
-            None if kind == PickKind::AddTo => vec![],
-            None => return self.status = "no reference selected".into(),
         };
-        self.chooser = Some(Chooser { kind, initial: tags.clone(), tags, options: vec![], sel: 0, typing: None });
+        let initial = if kind == PickKind::Tags { tags.clone() } else { vec![] };
+        self.chooser = Some(Chooser { kind, initial, tags, options: vec![], sel: 0, typing: None });
         self.input.clear();
         self.mode = Mode::Pick;
         self.refresh_options();
@@ -2948,12 +3019,12 @@ impl App {
         let Some(c) = &mut self.chooser else { return };
         let query = if c.typing == Some(Typing::Name) { "" } else { self.input.trim() };
         let mut candidates: Vec<String> = match c.kind {
-            PickKind::Tags => c.tags.clone(),
+            PickKind::Tags | PickKind::AddTags => c.tags.clone(),
             PickKind::Move | PickKind::AddTo => vec![],
         };
         for f in &self.sidebar {
             match (c.kind, f) {
-                (PickKind::Tags, Filter::Tag(t)) if !candidates.contains(t) => candidates.push(t.clone()),
+                (PickKind::Tags | PickKind::AddTags, Filter::Tag(t)) if !candidates.contains(t) => candidates.push(t.clone()),
                 (PickKind::Move | PickKind::AddTo, Filter::Collection(p)) => candidates.push(p.clone()),
                 _ => {}
             }
@@ -2973,7 +3044,7 @@ impl App {
             .into_iter()
             .map(|(_, t, hits)| {
                 let mark = match c.kind {
-                    PickKind::Tags if c.tags.contains(t) => "✓ ",
+                    PickKind::Tags | PickKind::AddTags if c.tags.contains(t) => "✓ ",
                     PickKind::Move | PickKind::AddTo if current_coll.as_ref() == Some(t) => "• ",
                     _ => "  ",
                 };
@@ -3059,6 +3130,7 @@ impl App {
                 self.cursor_back = 0;
             }
             Nav::Save if c.kind == PickKind::Tags => self.close_chooser(),
+            Nav::Save if c.kind == PickKind::AddTags => self.add_picked(),
             Nav::Open { .. } => {
                 if let Some(pick) = c.options.get(c.sel).map(|o| o.pick.clone()) {
                     self.choose(pick);
@@ -3071,7 +3143,7 @@ impl App {
     fn choose(&mut self, pick: Pick) {
         let Some(c) = &mut self.chooser else { return };
         match (c.kind, pick) {
-            (PickKind::Tags, Pick::Existing(tag) | Pick::Create(tag)) => {
+            (PickKind::Tags | PickKind::AddTags, Pick::Existing(tag) | Pick::Create(tag)) => {
                 match c.tags.iter().position(|t| *t == tag) {
                     Some(i) => drop(c.tags.remove(i)),
                     None => c.tags.push(tag),
@@ -3087,18 +3159,14 @@ impl App {
                 self.cancel_chooser();
             }
             (PickKind::AddTo, pick) => {
-                let Some((text, back)) = self.pending_add.take() else { return };
-                let collection = match pick {
+                let Some(p) = &mut self.pending_add else { return };
+                p.collection = match pick {
                     Pick::Existing(p) | Pick::Create(p) => Some(p),
                     Pick::Unfile => None,
                 };
-                self.cancel_chooser();
-                self.mode = back;
-                let todo: std::collections::VecDeque<String> = ids::split_ids(&text).into_iter().map(Into::into).collect();
-                self.status = format!("fetching 1/{}: {}…", todo.len(), todo[0]);
-                self.job = Some(Job::Fetch(Batch { step: self.step.clone(), collection, join_existing: false, mark_result: !self.plan_queue.is_empty(), total: todo.len(), todo, added: vec![], existed: vec![], failed: vec![] }));
+                self.open_chooser(PickKind::AddTags);
             }
-            (PickKind::Tags, Pick::Unfile) => {}
+            (PickKind::Tags | PickKind::AddTags, Pick::Unfile) => {}
         }
     }
 
@@ -3106,8 +3174,8 @@ impl App {
         self.mode = Mode::Normal;
         self.chooser = None;
         self.input.clear();
-        if let Some((_, back)) = self.pending_add.take() {
-            self.mode = back;
+        if let Some(p) = self.pending_add.take() {
+            self.mode = p.back;
             self.status = "nothing added".into();
         }
     }
@@ -3120,11 +3188,7 @@ impl App {
             let added: Vec<_> = c.tags.iter().filter(|t| !c.initial.contains(t)).collect();
             self.update_targets(|r| {
                 r.tags.retain(|t| !removed.contains(&t));
-                for t in &added {
-                    if !r.tags.contains(t) {
-                        r.tags.push(t.to_string());
-                    }
-                }
+                r.add_tags(&added);
             });
         }
     }
@@ -3160,11 +3224,7 @@ impl App {
             return;
         }
         self.update_targets(|r| {
-            for t in &tags {
-                if !r.tags.iter().any(|x| x == t) {
-                    r.tags.push(t.to_string());
-                }
-            }
+            r.add_tags(&tags);
         });
     }
 
@@ -3356,12 +3416,7 @@ impl App {
                 self.status = SAVING.into();
                 self.retry(p.retry);
             }
-            Prompt::Add if !ids::split_ids(text).is_empty() => {
-                // The add prompt itself has already closed; a :discover list stays open.
-                let back = if self.mode == Mode::Found { Mode::Found } else { Mode::Normal };
-                self.pending_add = Some((text.to_string(), back));
-                self.open_chooser(PickKind::AddTo);
-            }
+            Prompt::Add if !ids::split_ids(text).is_empty() => self.begin_add(text, vec![]),
             _ => {}
         }
     }
@@ -4780,8 +4835,28 @@ impl App {
         }
     }
 
-    /// `:add --to <collection> ids`: adds without the collection picker.
-    fn add_to(&mut self, collection: &str, ids_text: &str) {
+    fn begin_add(&mut self, ids: &str, tags: Vec<String>) {
+        // The add prompt itself has already closed; a :discover list stays open.
+        let back = if self.mode == Mode::Found { Mode::Found } else { Mode::Normal };
+        self.pending_add = Some(PendingAdd { ids: ids.to_owned(), back, collection: None, tags });
+        self.open_chooser(PickKind::AddTo);
+    }
+
+    fn add_picked(&mut self) {
+        let (Some(c), Some(p)) = (self.chooser.take(), self.pending_add.take()) else { return };
+        self.cancel_chooser();
+        self.mode = p.back;
+        let todo: std::collections::VecDeque<String> = ids::split_ids(&p.ids).into_iter().map(Into::into).collect();
+        self.status = format!("fetching 1/{}: {}…", todo.len(), todo[0]);
+        self.job = Some(Job::Fetch(Batch {
+            step: self.step.clone(), collection: p.collection, tags: c.tags, join_existing: false,
+            keep_view: self.in_graph(), mark_result: !self.plan_queue.is_empty(),
+            total: todo.len(), todo, added: vec![], existed: vec![], failed: vec![],
+        }));
+    }
+
+    /// `--to` skips both pickers and also files existing references.
+    fn add_to(&mut self, collection: &str, tags: Vec<String>, ids_text: &str) {
         let todo: std::collections::VecDeque<String> = ids::split_ids(ids_text).into_iter().map(Into::into).collect();
         if todo.is_empty() || collection.trim().is_empty() {
             self.status = "usage: :add --to <collection> <DOI, arXiv ID or ISBN …>".into();
@@ -4791,7 +4866,9 @@ impl App {
         let batch = Batch {
             step: self.step.clone(),
             collection: Some(collection.trim().to_string()),
+            tags,
             join_existing: true,
+            keep_view: false,
             mark_result: !self.plan_queue.is_empty(),
             total: todo.len(),
             todo,
@@ -4803,20 +4880,27 @@ impl App {
     }
 
     /// Fetches and saves one identifier; returns its key and whether it was already in the library.
-    fn add_one(&mut self, input: &str, collection: Option<&String>, join_existing: bool, step: &undo::Step) -> anyhow::Result<(String, bool)> {
+    fn add_one(&mut self, input: &str, batch: &Batch) -> anyhow::Result<(String, bool)> {
         let mut r = wand::fetch(input)?;
         if let Some(x) = r.doi.as_deref().and_then(|d| self.lib.find_doi(d)) {
             let mut x = x.clone();
-            if let Some(c) = collection.filter(|c| join_existing && !x.collections.contains(c)) {
+            let joined = if let Some(c) = batch.collection.as_ref().filter(|c| batch.join_existing && !x.collections.contains(c)) {
                 x.collections.push(c.clone());
-                self.write(step, vec![self.lib.save(&x)?])?;
+                true
+            } else {
+                false
+            };
+            let tagged = x.add_tags(&batch.tags);
+            if joined || tagged {
+                self.write(&batch.step, vec![self.lib.save(&x)?])?;
                 self.reload();
             }
             return Ok((x.key, true));
         }
         r.key = self.lib.unique_key(&r);
-        r.collections = collection.into_iter().cloned().collect();
-        self.write(step, vec![self.lib.save(&r)?])?;
+        r.collections = batch.collection.iter().cloned().collect();
+        r.add_tags(&batch.tags);
+        self.write(&batch.step, vec![self.lib.save(&r)?])?;
         self.reload();
         Ok((r.key, false))
     }
@@ -4824,7 +4908,7 @@ impl App {
     /// Adds the batch's next identifier, then queues the rest so the status line shows progress.
     fn add_next(&mut self, mut batch: Batch) {
         let Some(input) = batch.todo.pop_front() else { return self.finish_batch(batch) };
-        match self.add_one(&input, batch.collection.as_ref(), batch.join_existing, &batch.step) {
+        match self.add_one(&input, &batch) {
             Ok((key, true)) => batch.existed.push(key),
             Ok((key, false)) => batch.added.push(key),
             Err(e) => batch.failed.push((input, format!("{e:#}"))),
@@ -4859,19 +4943,15 @@ impl App {
             parts.push(self.report_failures(&batch.failed));
         }
         self.status = parts.join(" · ");
-        let Some(key) = batch.added.last().or(batch.existed.last()).cloned() else {
-            if !batch.failed.is_empty() {
-                self.open_help(HelpPage::Failed);
+        if !batch.keep_view && let Some(key) = batch.added.last().or(batch.existed.last()) {
+            self.query.clear();
+            self.side_query.clear();
+            self.refilter_sidebar(false);
+            self.select_filter(&Filter::All);
+            self.pane = Pane::List;
+            if let Some(pos) = self.visible.iter().position(|&i| self.lib.refs[i].key == *key) {
+                self.sel = pos;
             }
-            return;
-        };
-        self.query.clear();
-        self.side_query.clear();
-        self.refilter_sidebar(false);
-        self.select_filter(&Filter::All);
-        self.pane = Pane::List;
-        if let Some(pos) = self.visible.iter().position(|&i| self.lib.refs[i].key == key) {
-            self.sel = pos;
         }
         if !batch.failed.is_empty() {
             self.open_help(HelpPage::Failed);
@@ -5008,12 +5088,16 @@ impl App {
                 self.pane = pane;
                 if let Some(offset) = offset {
                     let line = (m.row - area.y) as usize;
+                    let row = offset + line;
                     let at = match pane {
-                        Pane::Sidebar => self.side_row_item.get(offset + line).copied().unwrap_or(self.side_visible.len() - 1),
-                        Pane::List => self.list_row_item.get(line).copied().unwrap_or(usize::MAX),
-                        Pane::Right => offset + line,
+                        Pane::Sidebar => Some(self.side_row_item.get(row).copied().unwrap_or(self.side_visible.len() - 1)),
+                        Pane::List => Some(self.list_row_item.get(line).copied().unwrap_or(usize::MAX)),
+                        Pane::Right if self.right == RightView::Graph => self.graph.as_ref().and_then(|g| g.row_item.get(row).copied()),
+                        Pane::Right => Some(row),
                     };
-                    self.move_to(at);
+                    if let Some(at) = at {
+                        self.move_to(at);
+                    }
                 }
             }
             MouseEventKind::ScrollDown => {
@@ -5058,7 +5142,9 @@ impl App {
             }
             Pane::Right if self.right == RightView::Graph => {
                 if let Some(g) = &mut self.graph {
-                    g.nbr = i.min(g.entries().len().saturating_sub(1));
+                    let entries = g.entries();
+                    g.nbr = i.min(entries.len().saturating_sub(1));
+                    g.extend_visual(&entries);
                 }
             }
             Pane::Right if self.right == RightView::Tables => {
@@ -5248,7 +5334,7 @@ impl App {
         let (tab, by_year, ego) = self.graph.as_ref().map_or((GraphTab::Cites, false, false), |g| (g.tab, g.by_year, g.ego));
         // A rebuild after opening a paper keeps the exploration; a new :graph starts over.
         let old = self.graph.take().filter(|_| job.focus.is_some());
-        let (opened, explored, back) = old.as_ref().map_or_else(Default::default, |g| (g.opened.clone(), g.explored.clone(), g.back.clone()));
+        let (opened, explored, back, marked) = old.map_or_else(Default::default, |g| (g.opened, g.explored, g.back, g.marked));
         self.status = format!("graph of {scope}: {} papers, {} citations{unknown}", graph.nodes.iter().filter(|n| !n.hidden).count(), graph.edges.len());
         for n in graph.nodes.iter_mut() {
             n.explored = explored.contains(&n.id);
@@ -5271,6 +5357,9 @@ impl App {
             seeds: job.seeds,
             opened,
             explored,
+            marked,
+            visual: None,
+            row_item: vec![],
         });
         self.right = RightView::Graph;
     }
@@ -5291,6 +5380,7 @@ impl App {
         {
             g.sel = i;
             g.nbr = 0;
+            g.visual = None;
         }
     }
 
@@ -5298,6 +5388,7 @@ impl App {
         let Some(g) = &mut self.graph else { return };
         g.sel = i;
         g.nbr = 0;
+        g.visual = None;
         // Move the list too, so the details and other commands follow the graph.
         if let Some(key) = g.graph.nodes[i].key.clone()
             && let Some(pos) = self.visible.iter().position(|&r| self.lib.refs[r].key == key)
@@ -5376,10 +5467,20 @@ impl App {
     }
 
     fn graph_add(&mut self) {
-        match self.graph_target().map(|n| (n.key.clone(), n.doi.clone())) {
-            Some((Some(key), _)) => self.status = format!("{key} is already in the library"),
-            Some((None, Some(doi))) => self.submit(Prompt::Add, &doi),
-            _ => self.status = "this work has no DOI to add it by".into(),
+        let Some(g) = &mut self.graph else { return };
+        g.visual = None;
+        let picked: Vec<&graph::Node> = if g.marked.is_empty() {
+            self.graph_target().into_iter().collect()
+        } else {
+            g.graph.nodes.iter().filter(|n| g.marked.contains(&n.id)).collect()
+        };
+        let dois: Vec<String> = picked.iter().filter(|n| n.key.is_none()).filter_map(|n| n.doi.clone()).collect();
+        match (picked.as_slice(), dois.is_empty()) {
+            ([], _) => {}
+            ([n], true) if let Some(key) = &n.key => self.status = format!("{key} is already in the library"),
+            ([_], true) => self.status = "this work has no DOI to add it by".into(),
+            (_, true) => self.status = "the marked papers are in the library or have no DOI".into(),
+            (_, false) => self.submit(Prompt::Add, &dois.join("\n")),
         }
     }
 
@@ -5603,7 +5704,7 @@ fn discover_status(found: &[Candidate], note: Option<&str>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn discover_status_says_when_the_web_was_not_searched() {
         let found = yeda_core::discover::Found { title: "Swarms".into(), authors: "Doe".into(), year: None, doi: None, url: None, why: String::new() };
@@ -5619,6 +5720,91 @@ mod tests {
     fn plain_app() -> super::App {
         let lib = yeda_core::library::Library::parse(None, None, [("a".to_string(), "title = \"A\"\n".to_string())], None).unwrap();
         super::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap())
+    }
+
+    pub(crate) fn graph_seed(id: &str, title: &str, cited_by: u64) -> yeda_core::graph::Node {
+        yeda_core::graph::Node {
+            id: id.into(), key: None, seed: true, title: title.into(), year: Some(2020),
+            first_author: "Doe".into(), doi: None, links: 0, cited_by_seeds: 0, cited_by,
+            cites_seeds: 0, hidden: false, explored: false, cocited: vec![], x: 0.5, row: 0,
+        }
+    }
+
+    pub(crate) fn graph_app(nodes: Vec<yeda_core::graph::Node>) -> super::App {
+        let mut app = plain_app();
+        app.graph = Some(super::GraphView {
+            graph: super::Graph { nodes, years: vec![Some(2020)], ..Default::default() },
+            sel: 0, nbr: 0, scope: "the selection".into(), tab: super::GraphTab::Seeds,
+            by_year: false, back: vec![], ego: false, scroll: 0, scroll_for: None, seeds: vec![],
+            opened: vec![], explored: vec![], marked: Default::default(), row_item: vec![],
+            visual: None,
+        });
+        app.right = super::RightView::Graph;
+        app.pane = super::Pane::Right;
+        app
+    }
+
+    #[test]
+    fn graph_v_marks_and_a_adds_every_marked_doi() {
+        let mut a = graph_seed("A", "A", 3);
+        a.doi = Some("10.1/a".into());
+        let mut b = graph_seed("B", "B", 2);
+        b.doi = Some("10.1/b".into());
+        let mut c = graph_seed("C", "C", 1);
+        c.key = Some("a".into());
+        let mut app = graph_app(vec![a, b, c]);
+        for key in ['v', 'v', 'a'] {
+            app.on_key(KeyCode::Char(key).into());
+        }
+        assert!(app.chooser.as_ref().is_some_and(|c| c.kind == super::PickKind::AddTo));
+        let pending = app.pending_add.as_ref().unwrap();
+        assert_eq!(yeda_core::ids::split_ids(&pending.ids), ["10.1/a", "10.1/b"]);
+        app.choose(super::Pick::Unfile);
+        app.on_key(ratatui::crossterm::event::KeyEvent::new(KeyCode::Char('s'), ratatui::crossterm::event::KeyModifiers::CONTROL));
+        assert!(matches!(app.job, Some(super::Job::Fetch(batch)) if batch.keep_view));
+    }
+
+    #[test]
+    fn graph_range_shrinks_cancels_and_adds_the_committed_papers_with_tags() {
+        let nodes = ["a", "b", "c", "d"].into_iter().enumerate().map(|(i, name)| {
+            let mut n = graph_seed(name, name, 4 - i as u64);
+            n.doi = Some(format!("10.1/{name}"));
+            n
+        }).collect();
+        let mut app = graph_app(nodes);
+        for key in ['v', 'V', 'j', 'j', 'k'] {
+            app.on_key(KeyCode::Char(key).into());
+        }
+        let marks = |app: &super::App| app.graph.as_ref().unwrap().marked.iter().cloned().collect::<Vec<_>>();
+        assert_eq!(marks(&app), ["a", "b", "c"]);
+        app.on_key(KeyCode::Esc.into());
+        assert_eq!(marks(&app), ["a"]);
+        for key in ['V', 'j', 'V', 'k', 'a'] {
+            app.on_key(KeyCode::Char(key).into());
+        }
+        app.choose(super::Pick::Unfile);
+        assert!(app.chooser.as_ref().is_some_and(|c| c.kind == super::PickKind::AddTags));
+        app.choose(super::Pick::Create("to read".into()));
+        assert!(app.job.is_none());
+        app.on_key(ratatui::crossterm::event::KeyEvent::new(KeyCode::Char('s'), ratatui::crossterm::event::KeyModifiers::CONTROL));
+        let Some(super::Job::Fetch(batch)) = app.job else { panic!("no add job") };
+        assert_eq!(batch.todo.into_iter().collect::<Vec<_>>(), ["10.1/a", "10.1/c", "10.1/d"]);
+        assert_eq!(batch.tags, ["to read"]);
+        assert!(batch.keep_view);
+    }
+
+    #[test]
+    fn adding_from_the_graph_keeps_the_graph_focused() {
+        for (keep_view, pane) in [(true, super::Pane::Right), (false, super::Pane::List)] {
+            let mut app = graph_app(vec![graph_seed("A", "A", 1)]);
+            app.finish_batch(super::Batch {
+                step: app.step.clone(), collection: None, tags: vec![], join_existing: false, keep_view,
+                mark_result: false, todo: Default::default(), total: 1,
+                added: vec!["a".into()], existed: vec![], failed: vec![],
+            });
+            assert!(app.pane == pane);
+            assert_eq!(app.status, "added a");
+        }
     }
 
     #[test]
@@ -5887,9 +6073,10 @@ mod tests {
     #[test]
     fn add_to_queues_the_ids_for_a_collection_existing_references_join() {
         let mut app = plain_app();
-        app.submit(super::Prompt::Command, "add --to PhD 10.1145/3442188.3445922 arXiv:2401.00001");
+        app.submit(super::Prompt::Command, r#"add --to PhD --tag ml --tag "to read" 10.1145/3442188.3445922 arXiv:2401.00001"#);
         let Some(super::Job::Fetch(batch)) = app.job.take() else { panic!("no add job") };
         assert_eq!((batch.collection.as_deref(), batch.join_existing, batch.todo.len()), (Some("PhD"), true, 2));
+        assert_eq!(batch.tags, ["ml", "to read"]);
         app.submit(super::Prompt::Command, "add --to PhD");
         assert!(app.job.is_none() && app.status.starts_with("usage: :add --to"), "{}", app.status);
     }
@@ -6438,6 +6625,45 @@ columns = ["group"]
     }
 
     #[test]
+    fn add_asks_for_a_collection_then_tags_and_queues_both() {
+        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
+        use super::{Job, Pick, PickKind, Prompt};
+        let mut app = plain_app();
+        app.submit(Prompt::Add, "10.1/x");
+        assert!(app.chooser.as_ref().unwrap().kind == PickKind::AddTo);
+        app.choose(Pick::Create("PhD".into()));
+        assert!(app.chooser.as_ref().unwrap().kind == PickKind::AddTags);
+        app.choose(Pick::Create("ml".into()));
+        assert!(app.job.is_none());
+        app.on_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        let Some(Job::Fetch(batch)) = app.job else { panic!("no add job") };
+        assert_eq!(batch.collection.as_deref(), Some("PhD"));
+        assert_eq!(batch.tags, ["ml"]);
+        assert!(!batch.join_existing);
+    }
+
+    #[test]
+    fn esc_in_the_tag_step_adds_nothing() {
+        let mut app = plain_app();
+        app.submit(super::Prompt::Add, "10.1/x");
+        app.choose(super::Pick::Unfile);
+        app.on_key(KeyCode::Esc.into());
+        assert!(app.job.is_none());
+        assert!(app.chooser.is_none() && app.pending_add.is_none());
+        assert_eq!(app.status, "nothing added");
+    }
+
+    #[test]
+    fn add_with_tags_but_no_collection_starts_with_them_picked() {
+        let mut app = plain_app();
+        app.submit(super::Prompt::Command, "add --tag ml --tag ml 10.1/x");
+        app.choose(super::Pick::Unfile);
+        let c = app.chooser.as_ref().unwrap();
+        assert!(c.kind == super::PickKind::AddTags);
+        assert_eq!(c.tags, ["ml"]);
+    }
+
+    #[test]
     fn secret_removal_requires_confirmation() {
         let mut app = plain_app();
         app.open_secrets();
@@ -6455,7 +6681,7 @@ columns = ["group"]
         let refs = [("a".into(), "title = \"A\"\nauthors = [\"Smith, Jane\"]\n".into())];
         let lib = yeda_core::library::Library::parse(None, None, refs, None).unwrap();
         let mut app = super::App::new("/tmp".into(), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
-        let mut values = vec![String::new(); 9];
+        let mut values = vec![String::new(); yeda_core::search::FILTER_FIELDS.len() + 1];
         values[0] = "smith".into();
         app.form = Some(super::FilterForm { values, sel: 0, other: Vec::new() });
         app.mode = super::Mode::Filter;

@@ -615,7 +615,7 @@ export function showBrowser(openReader: () => void): () => boolean {
 			...section('Search',
 				'Words separated by spaces must all match (AND), in any field, fuzzily.',
 				'a|b matches either (OR); !word excludes it (NOT).',
-				'field:value searches one field: author, title, year, tag, coll, status, type, doi, key, or any field of the reference.',
+				'field:value searches one field: author, title, year, tag, coll, status, type, doi, key, pdf (yes or no), or any field of the reference.',
 				'Quote values with spaces: status:"To Read". An empty value ("") finds references without that field.',
 				'Values are fuzzy; ^ and $ anchor them: status:"^Read$".'),
 			...section('Browsing',
