@@ -106,7 +106,7 @@ fn stripe(bg: Option<Color>, i: usize) -> Style {
     }
 }
 
-fn row(r: &Ref, lib: &Library, marked: bool, hits: &Hits) -> Line<'static> {
+fn row(r: &Ref, lib: &Library, marked: bool, hits: &Hits, width: Option<usize>) -> Text<'static> {
     let year = r.year.map(|y| y.to_string()).unwrap_or_default();
     let author: String = r.authors.first().and_then(|a| a.split(',').next()).unwrap_or("").chars().take(16).collect();
     let mark = if marked { Span::styled("▌", Style::new().fg(Color::Yellow)) } else { Span::raw(" ") };
@@ -122,8 +122,21 @@ fn row(r: &Ref, lib: &Library, marked: bool, hits: &Hits) -> Line<'static> {
     if hits.text {
         spans.push(Span::styled("¶ ", Style::new().fg(Color::Cyan).bold()));
     }
-    spans.extend(hit_spans(&r.title, &hits.title, Style::new()));
-    Line::from(spans)
+    let title = hit_spans(&r.title, &hits.title, Style::new());
+    if let Some(width) = width {
+        let indent: usize = spans.iter().map(Span::width).sum();
+        if width > indent {
+            let mut parts = wrap_spans(title, width - indent).into_iter();
+            spans.extend(parts.next().unwrap());
+            let lines = std::iter::once(Line::from(spans)).chain(parts.map(|mut part| {
+                part.insert(0, Span::raw(" ".repeat(indent)));
+                Line::from(part)
+            }));
+            return Text::from(lines.collect::<Vec<_>>());
+        }
+    }
+    spans.extend(title);
+    Text::from(Line::from(spans))
 }
 
 fn labelled(rows: Vec<(String, Vec<Span<'static>>)>) -> Vec<Line<'static>> {
@@ -430,6 +443,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 
     let query = (!app.query.is_empty()).then(|| search::parse(&app.query));
     let near = app.sel.saturating_sub(app.page)..=app.sel + app.page;
+    let area = list.inner(layout::Margin::new(1, 1));
+    let height = area.height as usize;
+    let width = (app.wrap && !area.is_empty()).then_some(area.width as usize);
     let items: Vec<ListItem> = app
         .visible
         .iter()
@@ -440,9 +456,15 @@ pub fn draw(f: &mut Frame, app: &mut App) {
                 Some(q) if near.contains(&n) => app.searcher.hits(q, r),
                 _ => Hits::default(),
             };
-            ListItem::new(row(r, &app.lib, app.marked.contains(&r.key), &hits)).style(stripe(app.stripe, n))
+            let mut text = row(r, &app.lib, app.marked.contains(&r.key), &hits, width);
+            if width.is_some() {
+                // Ratatui does not render an item that is taller than the viewport.
+                text.lines.truncate(height);
+            }
+            ListItem::new(text).style(stripe(app.stripe, n))
         })
         .collect();
+    let heights: Vec<_> = items.iter().map(ListItem::height).collect();
     let order = if app.sort.descending { "▼" } else { "▲" };
     let mut title = format!("References ({}) {order} {}", app.visible.len(), app.sort.field.name());
     if !app.marked.is_empty() {
@@ -451,8 +473,21 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if app.visual.is_some() {
         title += " · VISUAL";
     }
-    let mut state = ListState::default().with_selected(Some(app.sel));
+    if !area.is_empty() && std::mem::take(&mut app.center) && !heights.is_empty() {
+        app.list_offset = centered(&heights, app.sel, height);
+    }
+    let mut state = ListState::default().with_selected(Some(app.sel)).with_offset(app.list_offset);
     f.render_stateful_widget(List::new(items).block(block(title, app.pane == Pane::List)).highlight_style(hl), list, &mut state);
+    app.list_offset = state.offset();
+    app.list_row_item.clear();
+    if !area.is_empty() {
+        // Ratatui leaves the remaining lines blank if the next item cannot fit in full.
+        let rows = heights.iter().enumerate().skip(app.list_offset).scan(height, |remaining, (i, &h)| {
+            *remaining = remaining.checked_sub(h)?;
+            Some(std::iter::repeat_n(i, h))
+        });
+        app.list_row_item.extend(rows.flatten());
+    }
     clickable(app, Pane::List, list, Some(state.offset()));
 
     if app.right == RightView::Graph && app.graph.is_some() {
@@ -1068,6 +1103,56 @@ pub(crate) fn wrapped(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+fn push_styled_char(line: &mut Vec<Span<'static>>, c: char, style: Style) {
+    if let Some(span) = line.last_mut().filter(|span| span.style == style) {
+        span.content.to_mut().push(c);
+    } else {
+        line.push(Span::styled(String::from(c), style));
+    }
+}
+
+/// Breaks spans at spaces where possible, keeping each character's style.
+fn wrap_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'static>>> {
+    let chars: Vec<_> = spans.iter().flat_map(|span| span.content.chars().map(|c| (c, span.style, cells(c)))).collect();
+    let mut lines = Vec::new();
+    let mut line = Vec::new();
+    let (mut used, mut start, mut word_width) = (0, 0, 0);
+    for end in 0..=chars.len() {
+        if let Some(&(c, _, w)) = chars.get(end)
+            && c != ' '
+        {
+            if w <= width {
+                word_width += w;
+            }
+            continue;
+        }
+        if start > 0 && !line.is_empty() {
+            if used + 1 + word_width > width {
+                lines.push(std::mem::take(&mut line));
+                used = 0;
+            } else {
+                push_styled_char(&mut line, ' ', chars[start - 1].1);
+                used += 1;
+            }
+        }
+        for &(c, style, w) in &chars[start..end] {
+            if w > width {
+                continue;
+            }
+            if used + w > width {
+                lines.push(std::mem::take(&mut line));
+                used = 0;
+            }
+            push_styled_char(&mut line, c, style);
+            used += w;
+        }
+        start = end + 1;
+        word_width = 0;
+    }
+    lines.push(line);
+    lines
+}
+
 fn cells(c: char) -> usize {
     c.width().unwrap_or(0)
 }
@@ -1149,6 +1234,17 @@ fn cut_left(text: &str, width: usize) -> String {
 /// The scroll offset that shows lines `top..bottom` in `height` lines, moving as little as possible.
 fn follow(top: usize, bottom: usize, height: usize) -> u16 {
     bottom.saturating_sub(height).min(top) as u16
+}
+
+/// The list offset that puts item `sel` in the middle of `height` lines, given each item's height.
+fn centered(heights: &[usize], sel: usize, height: usize) -> usize {
+    let room = height.saturating_sub(heights[sel]) / 2;
+    let (mut offset, mut used) = (sel, 0);
+    while offset > 0 && used + heights[offset - 1] <= room {
+        offset -= 1;
+        used += heights[offset];
+    }
+    offset
 }
 
 fn chooser_label(c: &Chooser) -> String {
@@ -2087,6 +2183,75 @@ mod tests {
         for (above, below) in [("All", "S1"), ("S1", "c1"), ("c1", "#t1")] {
             assert_eq!(at(below), at(above) + 2, "{above} / {below}");
         }
+    }
+
+    #[test]
+    fn z_z_centers_the_selected_reference() {
+        use ratatui::crossterm::event::KeyCode;
+        let refs = (0..40).map(|i| (format!("r{i:02}"), format!("title = \"Paper {i:02}\"\n")));
+        let lib = yeda_core::library::Library::parse(None, None, refs, None).unwrap();
+        let mut app = crate::app::App::new(std::env::temp_dir(), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(140, 20)).unwrap();
+        app.on_key(KeyCode::Char('G').into());
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        assert_eq!(app.list_offset, 23);
+        for key in ['z', 'z'] {
+            app.on_key(KeyCode::Char(key).into());
+        }
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        assert_eq!(app.list_offset, 31);
+        assert_eq!(app.list_row_item[8], 39);
+        assert!(lines(&terminal)[9].contains("Paper 39"));
+        assert!(terminal.backend().buffer()[(29, 9)].modifier.contains(ratatui::style::Modifier::REVERSED));
+
+        app.on_key(KeyCode::Char('k').into());
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        assert_eq!(app.list_offset, 31);
+        assert_eq!(app.sel, 38);
+    }
+
+    #[test]
+    fn w_wraps_long_titles_under_the_title() {
+        use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let title = (1..=30).map(|i| format!("word{i:02}")).collect::<Vec<_>>().join(" ");
+        let refs = [
+            ("a".into(), "title = \"First paper\"\n".into()),
+            ("b".into(), format!("title = \"{title}\"\n")),
+            ("c".into(), "title = \"Last paper\"\n".into()),
+        ];
+        let lib = yeda_core::library::Library::parse(None, None, refs, None).unwrap();
+        let mut app = crate::app::App::new(std::env::temp_dir(), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 20)).unwrap();
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        assert!(!screen(&terminal).contains("word30"));
+
+        app.on_key(KeyCode::Char('w').into());
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        let rows = lines(&terminal);
+        let col = rows.iter().find_map(|line| line.split_once("word01").map(|(prefix, _)| prefix.chars().count())).unwrap();
+        let last = rows.iter().position(|line| line.contains("word30")).unwrap();
+        assert_eq!(rows[last].chars().enumerate().find(|&(i, c)| i > 0 && c != ' ').unwrap().0, col);
+
+        assert_eq!(app.lib.refs[app.visible[app.sel]].key, "a");
+        app.on_mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: col as u16, row: last as u16, modifiers: KeyModifiers::NONE });
+        assert_eq!(app.lib.refs[app.visible[app.sel]].key, "b");
+
+        app.on_key(KeyCode::Char('w').into());
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        assert!(!screen(&terminal).contains("word30"));
+    }
+
+    #[test]
+    fn a_wrapped_reference_taller_than_the_view_still_shows_its_start() {
+        use ratatui::crossterm::event::KeyCode;
+        let title = format!("TitleStart {}", "oversized ".repeat(120));
+        let refs = [("a".into(), format!("title = \"{title}\"\n"))];
+        let lib = yeda_core::library::Library::parse(None, None, refs, None).unwrap();
+        let mut app = crate::app::App::new(std::env::temp_dir(), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 10)).unwrap();
+        app.on_key(KeyCode::Char('w').into());
+        terminal.draw(|f| super::draw(f, &mut app)).unwrap();
+        assert!(lines(&terminal)[1].contains("TitleStart"));
     }
 
     #[test]
