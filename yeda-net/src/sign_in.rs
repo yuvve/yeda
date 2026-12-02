@@ -24,7 +24,8 @@ pub struct SignIn {
 /// Starts a sign-in: binds the callback listener and builds the link to open. `stored` is the
 /// credential being signed in again, whose client and id token the link reuses.
 pub fn start(preset: &'static Preset, stored: Option<&OauthCredential>) -> Result<SignIn> {
-    let listener = TcpListener::bind("127.0.0.1:0").context("binding the sign-in callback listener")?;
+    let bind = if preset.redirect_uri.as_deref().is_some_and(|uri| uri.starts_with("http://localhost:")) { "localhost:0" } else { "127.0.0.1:0" };
+    let listener = TcpListener::bind(bind).context("binding the sign-in callback listener")?;
     let port = listener.local_addr()?.port();
     let id = || uuid::Uuid::new_v4().simple().to_string();
     let (verifier, challenge) = crate::oauth::pkce();
@@ -247,11 +248,12 @@ mod tests {
         let preset = yeda_core::llm::sign_in("claude").unwrap();
         let sign_in = start(preset, None).unwrap();
         let port = sign_in.listener.local_addr().unwrap().port();
-        let query = sign_in.url.strip_prefix("https://claude.com/cai/oauth/authorize?").unwrap();
+        let query = sign_in.url.strip_prefix("https://claude.ai/oauth/authorize?").unwrap();
         let callback = format!("redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fcallback");
         assert!(query.split('&').any(|p| p == callback));
         assert!(query.split('&').any(|p| p == "code=true"));
         assert!(!query.split('&').any(|p| p.starts_with("nonce=")));
+        std::net::TcpStream::connect(("localhost", port)).unwrap();
 
         let (content_type, body) = token_body(preset, sign_in.exchange_params("one+two", &preset.client_id).unwrap());
         assert_eq!(content_type, "application/json");

@@ -55,7 +55,7 @@ headers = { "HTTP-Referer" = "{repository}", "X-OpenRouter-Title" = "{app}" }
 fields = { cost = "/usage/cost" }
 
 [sign-in.claude]
-authorize_url = "https://claude.com/cai/oauth/authorize"
+authorize_url = "https://claude.ai/oauth/authorize"
 token_url = "https://platform.claude.com/v1/oauth/token"
 client_id = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 scope = "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload"
