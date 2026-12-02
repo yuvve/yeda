@@ -124,10 +124,11 @@ CITATION GRAPH  ( :graph [citations] )
   it a seed (⊙ if it wasn't one; the starting seeds are ⊚): the graph is
   rebuilt with its citing works, its full reference list and everything
   ranked over all seeds. The next :graph starts over; what was fetched stays
-  cached. Exploring never adds to the library; a does. j/k pick a paper,
-  Enter opens it, Backspace goes back, a adds it by DOI, o opens its DOI in
-  the browser, N shows only the selected paper and its direct links (again
-  for all), and Esc (or q anywhere, or :graph close) closes the graph.
+  cached. Long titles wrap in the list. j/k pick a paper, Enter opens it,
+  Backspace goes back, and v marks papers. a adds the marked papers (or
+  the picked one) by DOI and leaves the graph focused. o opens a paper's
+  DOI in the browser, N shows only the selected paper and its direct links
+  (again for all), and Esc (or q anywhere, or :graph close) closes the graph.
 
   A busy year takes up to four rows, and labels go to the most important
   papers first: the selected one, the picked one, the listed ones, the

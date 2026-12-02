@@ -59,7 +59,8 @@ in the graph column
 | `shift-Tab` | previous list under the graph |
 | `s` | sort the lists by global citations or by year |
 | `N` | show only the selected paper and its direct links |
-| `a` | add the picked paper by DOI |
+| `a` | add the picked paper, or the marked ones, by DOI |
+| `v` | mark or unmark the picked paper, for a |
 | `o` | open the picked paper's DOI in the browser |
 | `Esc` | citation graph of the selected or marked references, from OpenAlex (:help explains it) (:graph close) |
 

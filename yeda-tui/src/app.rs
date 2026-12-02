@@ -287,6 +287,9 @@ pub struct GraphView {
     seeds: Vec<String>,
     opened: Vec<String>,
     explored: Vec<String>,
+    /// Marks follow work ids when a rebuild renumbers the nodes.
+    pub marked: BTreeSet<String>,
+    pub row_item: Vec<usize>,
 }
 
 /// What the list under the graph shows.
@@ -443,6 +446,8 @@ pub struct Batch {
     collection: Option<String>,
     /// Whether references already in the library join `collection` too (`:add --to`).
     join_existing: bool,
+    /// Graph adds leave the graph focused instead of showing the result in the reference list.
+    keep_view: bool,
     /// Mark what the batch added or found, so the next command of a `:do` plan acts on it.
     mark_result: bool,
     todo: std::collections::VecDeque<String>,
@@ -1217,6 +1222,17 @@ impl App {
                 }
             }
             "graph-add" => self.graph_add(),
+            "graph-mark" => {
+                if let Some(g) = &mut self.graph
+                    && let Some(&(_, i)) = g.entries().get(g.nbr)
+                {
+                    let id = &g.graph.nodes[i].id;
+                    if !g.marked.remove(id) {
+                        g.marked.insert(id.clone());
+                    }
+                    self.step(1);
+                }
+            }
             "graph-open" => self.graph_open(),
             "neighbourhood" => {
                 if let Some(g) = &mut self.graph {
@@ -3082,7 +3098,7 @@ impl App {
                 self.mode = back;
                 let todo: std::collections::VecDeque<String> = ids::split_ids(&text).into_iter().map(Into::into).collect();
                 self.status = format!("fetching 1/{}: {}…", todo.len(), todo[0]);
-                self.job = Some(Job::Fetch(Batch { step: self.step.clone(), collection, join_existing: false, mark_result: !self.plan_queue.is_empty(), total: todo.len(), todo, added: vec![], existed: vec![], failed: vec![] }));
+                self.job = Some(Job::Fetch(Batch { step: self.step.clone(), collection, join_existing: false, keep_view: self.in_graph(), mark_result: !self.plan_queue.is_empty(), total: todo.len(), todo, added: vec![], existed: vec![], failed: vec![] }));
             }
             (PickKind::Tags, Pick::Unfile) => {}
         }
@@ -4778,6 +4794,7 @@ impl App {
             step: self.step.clone(),
             collection: Some(collection.trim().to_string()),
             join_existing: true,
+            keep_view: false,
             mark_result: !self.plan_queue.is_empty(),
             total: todo.len(),
             todo,
@@ -4845,19 +4862,15 @@ impl App {
             parts.push(self.report_failures(&batch.failed));
         }
         self.status = parts.join(" · ");
-        let Some(key) = batch.added.last().or(batch.existed.last()).cloned() else {
-            if !batch.failed.is_empty() {
-                self.open_help(HelpPage::Failed);
+        if !batch.keep_view && let Some(key) = batch.added.last().or(batch.existed.last()) {
+            self.query.clear();
+            self.side_query.clear();
+            self.refilter_sidebar(false);
+            self.select_filter(&Filter::All);
+            self.pane = Pane::List;
+            if let Some(pos) = self.visible.iter().position(|&i| self.lib.refs[i].key == *key) {
+                self.sel = pos;
             }
-            return;
-        };
-        self.query.clear();
-        self.side_query.clear();
-        self.refilter_sidebar(false);
-        self.select_filter(&Filter::All);
-        self.pane = Pane::List;
-        if let Some(pos) = self.visible.iter().position(|&i| self.lib.refs[i].key == key) {
-            self.sel = pos;
         }
         if !batch.failed.is_empty() {
             self.open_help(HelpPage::Failed);
@@ -4994,8 +5007,14 @@ impl App {
                 self.pane = pane;
                 if let Some(offset) = offset {
                     let row = offset + (m.row - area.y) as usize;
-                    let at = if pane == Pane::Sidebar { self.side_row_item.get(row).copied().unwrap_or(self.side_visible.len() - 1) } else { row };
-                    self.move_to(at);
+                    let at = match pane {
+                        Pane::Sidebar => Some(self.side_row_item.get(row).copied().unwrap_or(self.side_visible.len() - 1)),
+                        Pane::Right if self.right == RightView::Graph => self.graph.as_ref().and_then(|g| g.row_item.get(row).copied()),
+                        _ => Some(row),
+                    };
+                    if let Some(at) = at {
+                        self.move_to(at);
+                    }
                 }
             }
             MouseEventKind::ScrollDown => {
@@ -5230,7 +5249,7 @@ impl App {
         let (tab, by_year, ego) = self.graph.as_ref().map_or((GraphTab::Cites, false, false), |g| (g.tab, g.by_year, g.ego));
         // A rebuild after opening a paper keeps the exploration; a new :graph starts over.
         let old = self.graph.take().filter(|_| job.focus.is_some());
-        let (opened, explored, back) = old.as_ref().map_or_else(Default::default, |g| (g.opened.clone(), g.explored.clone(), g.back.clone()));
+        let (opened, explored, back, marked) = old.map_or_else(Default::default, |g| (g.opened, g.explored, g.back, g.marked));
         self.status = format!("graph of {scope}: {} papers, {} citations{unknown}", graph.nodes.iter().filter(|n| !n.hidden).count(), graph.edges.len());
         for n in graph.nodes.iter_mut() {
             n.explored = explored.contains(&n.id);
@@ -5253,6 +5272,8 @@ impl App {
             seeds: job.seeds,
             opened,
             explored,
+            marked,
+            row_item: vec![],
         });
         self.right = RightView::Graph;
     }
@@ -5358,10 +5379,19 @@ impl App {
     }
 
     fn graph_add(&mut self) {
-        match self.graph_target().map(|n| (n.key.clone(), n.doi.clone())) {
-            Some((Some(key), _)) => self.status = format!("{key} is already in the library"),
-            Some((None, Some(doi))) => self.submit(Prompt::Add, &doi),
-            _ => self.status = "this work has no DOI to add it by".into(),
+        let Some(g) = &self.graph else { return };
+        let picked: Vec<&graph::Node> = if g.marked.is_empty() {
+            self.graph_target().into_iter().collect()
+        } else {
+            g.graph.nodes.iter().filter(|n| g.marked.contains(&n.id)).collect()
+        };
+        let dois: Vec<String> = picked.iter().filter(|n| n.key.is_none()).filter_map(|n| n.doi.clone()).collect();
+        match (picked.as_slice(), dois.is_empty()) {
+            ([], _) => {}
+            ([n], true) if let Some(key) = &n.key => self.status = format!("{key} is already in the library"),
+            ([_], true) => self.status = "this work has no DOI to add it by".into(),
+            (_, true) => self.status = "the marked papers are in the library or have no DOI".into(),
+            (_, false) => self.submit(Prompt::Add, &dois.join("\n")),
         }
     }
 
@@ -5585,7 +5615,7 @@ fn discover_status(found: &[Candidate], note: Option<&str>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn discover_status_says_when_the_web_was_not_searched() {
         let found = yeda_core::discover::Found { title: "Swarms".into(), authors: "Doe".into(), year: None, doi: None, url: None, why: String::new() };
@@ -5601,6 +5631,60 @@ mod tests {
     fn plain_app() -> super::App {
         let lib = yeda_core::library::Library::parse(None, None, [("a".to_string(), "title = \"A\"\n".to_string())], None).unwrap();
         super::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap())
+    }
+
+    pub(crate) fn graph_seed(id: &str, title: &str, cited_by: u64) -> yeda_core::graph::Node {
+        yeda_core::graph::Node {
+            id: id.into(), key: None, seed: true, title: title.into(), year: Some(2020),
+            first_author: "Doe".into(), doi: None, links: 0, cited_by_seeds: 0, cited_by,
+            cites_seeds: 0, hidden: false, explored: false, cocited: vec![], x: 0.5, row: 0,
+        }
+    }
+
+    pub(crate) fn graph_app(nodes: Vec<yeda_core::graph::Node>) -> super::App {
+        let mut app = plain_app();
+        app.graph = Some(super::GraphView {
+            graph: super::Graph { nodes, years: vec![Some(2020)], ..Default::default() },
+            sel: 0, nbr: 0, scope: "the selection".into(), tab: super::GraphTab::Seeds,
+            by_year: false, back: vec![], ego: false, scroll: 0, scroll_for: None, seeds: vec![],
+            opened: vec![], explored: vec![], marked: Default::default(), row_item: vec![],
+        });
+        app.right = super::RightView::Graph;
+        app.pane = super::Pane::Right;
+        app
+    }
+
+    #[test]
+    fn graph_v_marks_and_a_adds_every_marked_doi() {
+        let mut a = graph_seed("A", "A", 3);
+        a.doi = Some("10.1/a".into());
+        let mut b = graph_seed("B", "B", 2);
+        b.doi = Some("10.1/b".into());
+        let mut c = graph_seed("C", "C", 1);
+        c.key = Some("a".into());
+        let mut app = graph_app(vec![a, b, c]);
+        for key in ['v', 'v', 'a'] {
+            app.on_key(KeyCode::Char(key).into());
+        }
+        assert!(app.chooser.as_ref().is_some_and(|c| c.kind == super::PickKind::AddTo));
+        let (ids, _) = app.pending_add.as_ref().unwrap();
+        assert_eq!(yeda_core::ids::split_ids(ids), ["10.1/a", "10.1/b"]);
+        app.choose(super::Pick::Unfile);
+        assert!(matches!(app.job, Some(super::Job::Fetch(batch)) if batch.keep_view));
+    }
+
+    #[test]
+    fn adding_from_the_graph_keeps_the_graph_focused() {
+        for (keep_view, pane) in [(true, super::Pane::Right), (false, super::Pane::List)] {
+            let mut app = graph_app(vec![graph_seed("A", "A", 1)]);
+            app.finish_batch(super::Batch {
+                step: app.step.clone(), collection: None, join_existing: false, keep_view,
+                mark_result: false, todo: Default::default(), total: 1,
+                added: vec!["a".into()], existed: vec![], failed: vec![],
+            });
+            assert!(app.pane == pane);
+            assert_eq!(app.status, "added a");
+        }
     }
 
     #[test]

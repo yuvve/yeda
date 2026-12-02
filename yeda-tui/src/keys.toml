@@ -54,6 +54,7 @@
 "s" = "graph-sort"
 "N" = "neighbourhood"
 "a" = "graph-add"
+"v" = "graph-mark"
 "o" = "graph-open"
 "Esc" = "graph close"
 
