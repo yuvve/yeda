@@ -14,11 +14,13 @@ everywhere
 | `ctrl-u` | move half a page up |
 | `gg` | go to the first entry |
 | `G` | go to the last entry |
+| `zz` | scroll the reference list so the selected row is in the middle |
 | `h Left` | focus the column to the left |
 | `l Right` | focus the column to the right |
 | `Enter` | end a range (keeping its marks), else focus the column to the right |
 | `Tab` | focus the next column |
 | `c` | show only the current column; again to show all |
+| `w` | wrap long titles in the reference list, or cut them at the edge again |
 | `/` | search; in the library column, filter it (:help explains the syntax) |
 | `f` | filter by field, with suggestions from the library |
 | `s` | sort |
