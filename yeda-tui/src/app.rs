@@ -5749,7 +5749,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn graph_range_shrinks_cancels_and_adds_the_committed_papers() {
+    fn graph_range_shrinks_cancels_and_adds_the_committed_papers_with_tags() {
         let nodes = ["a", "b", "c", "d"].into_iter().enumerate().map(|(i, name)| {
             let mut n = graph_seed(name, name, 4 - i as u64);
             n.doi = Some(format!("10.1/{name}"));
@@ -5766,8 +5766,15 @@ pub(crate) mod tests {
         for key in ['V', 'j', 'V', 'k', 'a'] {
             app.on_key(KeyCode::Char(key).into());
         }
-        let (ids, _) = app.pending_add.as_ref().unwrap();
-        assert_eq!(yeda_core::ids::split_ids(ids), ["10.1/a", "10.1/c", "10.1/d"]);
+        app.choose(super::Pick::Unfile);
+        assert!(app.chooser.as_ref().is_some_and(|c| c.kind == super::PickKind::AddTags));
+        app.choose(super::Pick::Create("to read".into()));
+        assert!(app.job.is_none());
+        app.on_key(ratatui::crossterm::event::KeyEvent::new(KeyCode::Char('s'), ratatui::crossterm::event::KeyModifiers::CONTROL));
+        let Some(super::Job::Fetch(batch)) = app.job else { panic!("no add job") };
+        assert_eq!(batch.todo.into_iter().collect::<Vec<_>>(), ["10.1/a", "10.1/c", "10.1/d"]);
+        assert_eq!(batch.tags, ["to read"]);
+        assert!(batch.keep_view);
     }
 
     #[test]
