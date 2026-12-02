@@ -12,14 +12,26 @@ table into `yeda.toml` under a name of your own and edit it.
 # your own and edit it. Field maps point into the JSON with RFC 6901
 # pointers; a provider's `fields` replace its protocol's entries of the same name.
 #
-# Header templates take {app}, {version}, {repository}, {install} (one id per
-# install), {session} (one id per command) and {request} (a new id per request).
+# Header and user_agent templates take {app}, {version}, {repository}, {install},
+# {session} (one id per command), {request} (one id per request) and {client_version}.
 
 [providers.anthropic]
 protocol = "messages"
 base_url = "https://api.anthropic.com/v1"
 auth = "api-key"
 headers = { "anthropic-version" = "2026-10-21" }
+defaults = { max_output_tokens = 32000 }
+
+[providers.claude]
+protocol = "messages"
+base_url = "https://api.anthropic.com/v1"
+auth = "oauth"
+sign_in = "claude"
+headers = { "anthropic-version" = "2026-10-21", "anthropic-beta" = "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,redact-thinking-2026-02-12,context-management-2025-06-27,prompt-caching-scope-2026-01-05,advanced-tool-use-2025-11-20,effort-2025-11-24,extended-cache-ttl-2025-04-11", "x-app" = "cli" }
+user_agent = "claude-code/{client_version} (external, cli)"
+client_version = { url = "https://registry.npmjs.org/@anthropic-ai/claude-code/latest", pointer = "/version" }
+system_prefix = "You are Claude Code, Anthropic's official CLI for Claude."
+fields = { secret_header = "authorization", secret_prefix = "Bearer " }
 defaults = { max_output_tokens = 32000 }
 
 [providers.codex]
@@ -41,6 +53,16 @@ base_url = "https://openrouter.ai/api/v1"
 auth = "api-key"
 headers = { "HTTP-Referer" = "{repository}", "X-OpenRouter-Title" = "{app}" }
 fields = { cost = "/usage/cost" }
+
+[sign-in.claude]
+authorize_url = "https://claude.com/cai/oauth/authorize"
+token_url = "https://platform.claude.com/v1/oauth/token"
+client_id = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
+scope = "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload"
+redirect_uri = "http://localhost:{port}/callback"
+token_request = "json"
+authorize_params = { code = "true" }
+warning = "Shmolik stole your shoes"
 
 [sign-in.chatgpt]
 authorize_url = "https://auth.openai.com/api/accounts/authorize"

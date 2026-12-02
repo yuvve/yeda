@@ -295,6 +295,14 @@ impl SetupForm {
         }
     }
 
+    pub fn warning(&self) -> Option<&'static str> {
+        if self.kind != Kind::Provider || self.origin.is_some() {
+            return None;
+        }
+        let sign_in = preset(&self.values[1])?.sign_in.as_deref()?;
+        yeda_core::llm::sign_in(sign_in)?.warning.as_deref()
+    }
+
     /// Whether the field cannot be typed in: a preset's fields are its own.
     pub fn locked(&self, field: usize) -> bool {
         match self.kind {
@@ -320,7 +328,7 @@ impl SetupForm {
     /// a preset drops every field set by hand.
     pub fn rewritten(&self) -> Vec<&'static str> {
         match self.kind {
-            Kind::Provider if preset(&self.values[1]).is_some() => vec!["alias", "preset", "protocol", "base_url", "auth", "sign_in", "headers", "fields", "defaults"],
+            Kind::Provider if preset(&self.values[1]).is_some() => vec!["alias", "preset", "protocol", "base_url", "auth", "sign_in", "headers", "user_agent", "client_version", "system_prefix", "fields", "defaults"],
             Kind::Provider => vec!["alias", "preset", "protocol", "base_url", "auth"],
             Kind::Llm => vec!["documents", "structured_output"],
             Kind::Table => vec!["describe"],
@@ -924,7 +932,7 @@ mod tests {
         assert_eq!(choices(Choice::BoundProviders, &lib), [("claude".into(), "claude".into())]);
         assert!(choices(Choice::Models, &lib).is_empty());
         let presets: Vec<String> = choices(Choice::Presets, &lib).into_iter().map(|(_, v)| v).collect();
-        assert_eq!(presets, ["anthropic", "codex", "opencode-go", "openrouter", "custom"]);
+        assert_eq!(presets, ["anthropic", "claude", "codex", "opencode-go", "openrouter", "custom"]);
         let mut provider = SetupForm::new(Kind::Provider, "", &lib);
         assert_eq!((provider.choice(1), provider.choice(2), provider.choice(4), provider.choice(5)), (Some(Choice::Presets), Some(Choice::Protocols), Some(Choice::Auth), None));
         provider.values[1] = "openrouter".into();
@@ -934,6 +942,20 @@ mod tests {
         assert!(choices(Choice::Sort, &lib).contains(&("year descending".into(), "-year".into())));
         let reference = SetupForm::new(Kind::Reference, "", &lib);
         assert_eq!(reference.choice(0), Some(Choice::RefKind));
+    }
+
+    #[test]
+    fn claude_warns_only_when_adding_a_provider() {
+        let lib = Library::parse(Some("[providers.claude]\npreset = \"claude\"\n"), None, [], None).unwrap();
+        let mut added = SetupForm::new(Kind::Provider, "", &lib);
+        added.values[1] = "claude".into();
+        assert_eq!(added.warning(), Some("Shmolik stole your shoes"));
+        added.values[1] = "anthropic".into();
+        assert_eq!(added.warning(), None);
+        let edited = SetupForm::new(Kind::Provider, "claude", &lib);
+        assert_eq!(edited.warning(), None);
+        let profile = SetupForm::new(Kind::Llm, "", &lib);
+        assert_eq!(profile.warning(), None);
     }
 
     #[test]
