@@ -17,8 +17,8 @@ pub const USAGE: &str = "
 Commands for scripts and agents (each takes --lib <dir>; <key>… may be - to read keys from stdin, one per line):
        yeda search [query] [--saved <name>] [--sort [-]<field>] [--json]
        yeda annotations <key> [--json]
-       yeda add <DOI, arXiv ID or ISBN>… [--to <collection>]
-       yeda new --title <title> [--type --authors \"A; B\" --year --doi --url --journal --publisher --abstract --to <collection>]
+       yeda add <DOI, arXiv ID or ISBN>… [--to <collection>] [--tag <tag>]…
+       yeda new --title <title> [--type --authors \"A; B\" --year --doi --url --journal --publisher --abstract --to <collection>] [--tag <tag>]…
        yeda delete <key>…
        yeda cite <key>… [--format <bibtex|ident|style|file.csl>]
        yeda export <table> [file.csv]
@@ -36,8 +36,8 @@ Commands for scripts and agents (each takes --lib <dir>; <key>… may be - to re
 const COMMANDS: &[(&str, &[&str], &[&str])] = &[
     ("search", &["saved", "sort"], &["json"]),
     ("annotations", &[], &["json"]),
-    ("add", &["to"], &[]),
-    ("new", &["title", "type", "authors", "year", "doi", "url", "journal", "publisher", "abstract", "to"], &[]),
+    ("add", &["to", "tag"], &[]),
+    ("new", &["title", "type", "authors", "year", "doi", "url", "journal", "publisher", "abstract", "to", "tag"], &[]),
     ("delete", &[], &[]),
     ("cite", &["format"], &[]),
     ("export", &[], &[]),
@@ -307,15 +307,25 @@ fn show_annotations(lib: &Library, dir: &Path, a: &Args) -> Result<()> {
 fn add(lib: &mut Library, dir: &Path, a: &Args) -> Result<()> {
     anyhow::ensure!(!a.pos.is_empty(), "give a DOI, arXiv ID or ISBN");
     let ids: Vec<String> = a.pos.iter().flat_map(|p| yeda_core::ids::split_ids(p)).map(String::from).collect();
+    let tags = a.all("tag");
     let mut failed = 0;
     for id in ids {
         let result = (|| -> Result<(String, bool)> {
             let mut r = yeda_net::wand::fetch(&id)?;
             if let Some(x) = r.doi.as_deref().and_then(|d| lib.find_doi(d)) {
-                return Ok((x.key.clone(), true));
+                let key = x.key.clone();
+                if !tags.is_empty() {
+                    let mut x = x.clone();
+                    if x.add_tags(&tags) {
+                        yeda_fs::apply(dir, [lib.save(&x)?])?;
+                        *lib.refs.iter_mut().find(|r| r.key == key).unwrap() = x;
+                    }
+                }
+                return Ok((key, true));
             }
             r.key = lib.unique_key(&r);
             r.collections = a.opt("to").map(String::from).into_iter().collect();
+            r.add_tags(&tags);
             yeda_fs::apply(dir, [lib.save(&r)?])?;
             let key = r.key.clone();
             lib.refs.push(r);
@@ -356,6 +366,7 @@ fn new(lib: &Library, dir: &Path, a: &Args) -> Result<()> {
             r.extra.insert(k.into(), v.into());
         }
     }
+    r.add_tags(&a.all("tag"));
     r.key = lib.unique_key(&r);
     yeda_fs::apply(dir, [lib.save(&r)?])?;
     out!("{}", r.key);
