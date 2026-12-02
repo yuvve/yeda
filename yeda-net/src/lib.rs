@@ -13,6 +13,7 @@ pub mod fulltext;
 pub mod credential;
 pub mod sign_in;
 pub mod oauth;
+pub mod tls;
 
 /// The most a downloaded file may take in memory; a server that sends more is refused.
 pub const MAX_BYTES: u64 = 200 << 20;

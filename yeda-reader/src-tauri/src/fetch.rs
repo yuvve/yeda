@@ -158,6 +158,8 @@ pub fn run(job: Job) {
                     true
                 })
                 .build()?;
+            #[cfg(target_os = "linux")]
+            window.with_webview(accept_completed_chains)?;
             app.on_menu_event(move |_, e| {
                 let _ = menu_tx.send(match e.id().as_ref() {
                     "next" => Event::NextProxy,
@@ -180,6 +182,50 @@ pub fn run(job: Job) {
         })
         .run(context)
         .expect("error while running the fetch window");
+}
+
+#[cfg(target_os = "linux")]
+fn accept_completed_chains(webview: tauri::webview::PlatformWebview) {
+    use std::{cell::{Cell, RefCell}, collections::HashSet, rc::Rc};
+    use webkit2gtk::gio::prelude::*;
+    use webkit2gtk::{gio, glib, LoadEvent, WebContextExt, WebViewExt};
+
+    // An issuer fetch can outlive the navigation it was started for.
+    let generation = Rc::new(Cell::new(0u64));
+    let loads = generation.clone();
+    webview.inner().connect_load_changed(move |_, event| {
+        if event == LoadEvent::Started {
+            loads.set(loads.get() + 1);
+        }
+    });
+
+    let tried = RefCell::new(HashSet::new());
+    webview.inner().connect_load_failed_with_tls_errors(move |view, uri, cert, errors| {
+        if errors != gio::TlsCertificateFlags::UNKNOWN_CA {
+            return false;
+        }
+        let host = tauri::Url::parse(uri).ok().and_then(|u| u.host_str().map(String::from));
+        let (Some(host), Some(der)) = (host, cert.certificate()) else { return false };
+        // A failed check retries without an exception so WebKit shows its normal error.
+        if !tried.borrow_mut().insert(host.clone()) {
+            return false;
+        }
+        let generation = generation.clone();
+        let started = generation.get();
+        let (view, cert, uri, der) = (view.clone(), cert.clone(), uri.to_string(), der.to_vec());
+        glib::MainContext::default().spawn_local(async move {
+            let checked = host.clone();
+            let verified = gio::spawn_blocking(move || yeda_net::tls::verify_with_fetched_intermediates(&der, &checked)).await;
+            if generation.get() != started {
+                return;
+            }
+            if let (Ok(Ok(())), Some(context)) = (verified, view.context()) {
+                context.allow_tls_certificate_for_host(&cert, &host);
+            }
+            view.load_uri(&uri);
+        });
+        true
+    });
 }
 
 fn drive(window: &WebviewWindow, job: &Job, rx: &Receiver<Event>, fetching_file: &Mutex<String>) {
@@ -248,23 +294,17 @@ fn through_proxy(window: &WebviewWindow, job: &Job, paper: &Paper, proxy: Option
                 if url != "about:blank" {
                     report(&Outcome::Visited { key: paper.key.clone(), page: without_query(&url) });
                 }
-                // ScienceDirect's PDF link is an intermediate page that ends in the viewer, and IEEE's
-                // document pages don't render here; its PDF page is what the PDF button opens.
-                let next = match (fulltext::sciencedirect_pdf(&url), fulltext::ieee(&url)) {
-                    (Some(pdf), _) => Some(pdf),
-                    (_, Some(fulltext::Ieee::Document { stamp })) => Some(stamp),
-                    _ => None,
-                };
-                if let Some(next) = next.filter(|n| !tried_links.contains(n)) {
-                    tried_links.push(next.clone());
-                    let _ = next.parse().map(|u| window.navigate(u));
-                    // Left at once, so this page's report isn't waited for.
-                    awaiting_report = None;
-                    continue;
-                }
-                // On every load, so a bot check passed on the PDF page is followed by the PDF.
-                if let Some(fulltext::Ieee::Stamp { pdf }) = fulltext::ieee(&url) {
-                    download_natively(window, &pdf);
+                // ScienceDirect's PDF link is an intermediate page, and IEEE document pages don't render here.
+                match fulltext::page_action(&url) {
+                    Some(fulltext::PageAction::Open(next)) if !tried_links.contains(&next) => {
+                        let _ = next.parse().map(|u| window.navigate(u));
+                        tried_links.push(next);
+                        awaiting_report = None;
+                        continue;
+                    }
+                    // A bot check passed on the PDF page must be followed by the download.
+                    Some(fulltext::PageAction::Download(pdf)) => download_natively(window, &pdf),
+                    _ => {}
                 }
                 let _ = window.eval(&script);
                 awaiting_report = Some(url);
