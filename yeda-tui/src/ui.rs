@@ -547,12 +547,11 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let anchor = if list.is_empty() { main } else { list };
     if let Some(c) = &app.chooser {
         let height = (c.options.len().min(10) as u16 + 2).min(bar.y);
-        let hint = if c.kind == PickKind::Tags {
-            " Enter toggle · Ctrl-A new tag · / filter · Ctrl-S save · Esc cancel "
-        } else if c.kind == PickKind::AddTo {
-            " Enter add · Ctrl-A new collection · / filter · Esc cancel "
-        } else {
-            " Enter move · Ctrl-A new collection · / filter · Esc cancel "
+        let hint = match c.kind {
+            PickKind::Tags => " Enter toggle · Ctrl-A new tag · / filter · Ctrl-S save · Esc cancel ",
+            PickKind::AddTags => " Enter toggle · Ctrl-A new tag · / filter · Ctrl-S add · Esc cancel ",
+            PickKind::AddTo => " Enter pick · Ctrl-A new collection · / filter · Esc cancel ",
+            PickKind::Move => " Enter move · Ctrl-A new collection · / filter · Esc cancel ",
         };
         let width = anchor.width.max(hint.chars().count() as u16 + 2).min(main.width);
         let area = Rect::new(anchor.x.min(main.right() - width), bar.y - height, width, height);
@@ -1154,7 +1153,10 @@ fn follow(top: usize, bottom: usize, height: usize) -> u16 {
 
 fn chooser_label(c: &Chooser) -> String {
     match c.kind {
-        PickKind::Tags => format!("tags: {}", c.tags.iter().map(|t| format!("[{t}]")).collect::<Vec<_>>().join(" ")),
+        PickKind::Tags | PickKind::AddTags => {
+            let label = if c.kind == PickKind::AddTags { "add with tags" } else { "tags" };
+            format!("{label}: {}", c.tags.iter().map(|t| format!("[{t}]")).collect::<Vec<_>>().join(" "))
+        }
         PickKind::Move => "move to collection".into(),
         PickKind::AddTo => "add to collection".into(),
     }
@@ -1181,7 +1183,7 @@ fn prompt_parts(app: &App) -> Option<(String, String)> {
         Mode::Pick => {
             let c = app.chooser.as_ref()?;
             match c.typing? {
-                Typing::Name => (format!("new {}: ", if c.kind == PickKind::Tags { "tag" } else { "collection" }), input()),
+                Typing::Name => (format!("new {}: ", if matches!(c.kind, PickKind::Tags | PickKind::AddTags) { "tag" } else { "collection" }), input()),
                 Typing::Filter => (format!("{} /", chooser_label(c)), input()),
             }
         }
