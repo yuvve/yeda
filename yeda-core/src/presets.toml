@@ -55,7 +55,7 @@ scope = "org:create_api_key user:profile user:inference user:sessions:claude_cod
 redirect_uri = "http://localhost:{port}/callback"
 token_request = "json"
 authorize_params = { code = "true" }
-warning = "Shmolik stole your shoes"
+warning = "This signs in with Claude Code's client, as other third-party tools do. Anthropic's terms forbid third-party apps from using subscription sign-in and Anthropic may block or suspend accounts that do. Requests count against your Claude plan; the anthropic preset with an API key is billed separately and stays within the terms."
 
 [sign-in.chatgpt]
 authorize_url = "https://auth.openai.com/api/accounts/authorize"
