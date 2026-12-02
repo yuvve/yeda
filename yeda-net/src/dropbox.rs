@@ -54,7 +54,7 @@ pub fn finish(cloud: &Cloud, verifier: &str, code: &str) -> Result<String> {
     let status = resp.status().as_u16();
     let text = resp.body_mut().read_to_string().unwrap_or_default();
     if status == 400 && text.contains("invalid_grant") {
-        bail!("Dropbox refused the code: it is wrong or expired; press Enter for a new link");
+        bail!("Dropbox refused the code: it is wrong or expired; start a new sign-in for a fresh code");
     }
     let v = token_response(TOKEN, status, &text)?;
     Ok(v["refresh_token"].as_str().context("Dropbox returned no refresh token")?.to_string())

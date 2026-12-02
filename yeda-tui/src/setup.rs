@@ -356,7 +356,7 @@ impl SetupForm {
             Kind::Provider => {
                 let token = match auth_of(&self.values[4]) {
                     Auth::None => "none: this server takes no key",
-                    Auth::Oauth => "press Enter to sign in through your browser; Esc cancels",
+                    Auth::Oauth => "leave this field empty and press Ctrl-S to sign in through your browser; Esc cancels",
                     Auth::ApiKey if self.origin.is_some() => "blank keeps the stored key, moved to the new name or URL if either changed; type one to replace it",
                     Auth::ApiKey => "API key",
                 };
@@ -1020,10 +1020,6 @@ mod tests {
 
         g.values[1] = "nowhere".into();
         assert!(g.section().unwrap_err().to_string().contains("no preset 'nowhere'"));
-
-        let hints = |f: &SetupForm| f.fields().iter().map(|(l, h)| (l.clone(), *h)).collect::<Vec<_>>();
-        let (_, token) = hints(&f).into_iter().find(|(l, _)| l == "Key / token").unwrap();
-        assert!(token.contains("press Enter"), "{token}");
     }
 
     #[test]

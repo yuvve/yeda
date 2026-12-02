@@ -2552,8 +2552,6 @@ impl App {
         self.setup_job = Some(SetupJob { rx, section, setup });
     }
 
-    /// Enter on a Dropbox form: with no sign-in to use, shows the link and waits for the code
-    /// pasted back; otherwise tests the sign-in typed or saved.
     fn submit_cloud(&mut self, section: toml::Table, name: String, remote: library::Remote) {
         let Some(form) = &mut self.setup else { return };
         let typed = form.secret();
