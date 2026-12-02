@@ -53,15 +53,17 @@ in the graph column
 
 | Keys | Does |
 | --- | --- |
-| `Enter` | go to the picked neighbour |
+| `Enter` | finish marking a range, else go to the picked neighbour |
 | `Backspace` | go back |
 | `Tab` | next list under the graph: seeds, cites, cited by, top cited, top citing |
 | `shift-Tab` | previous list under the graph |
 | `s` | sort the lists by global citations or by year |
 | `N` | show only the selected paper and its direct links |
-| `a` | add the picked paper by DOI |
+| `a` | add the picked paper, or the marked ones, by DOI |
+| `v` | mark or unmark the picked paper, for a |
+| `V` | mark a range of papers as you move |
 | `o` | open the picked paper's DOI in the browser |
-| `Esc` | citation graph of the selected or marked references, from OpenAlex (:help explains it) (:graph close) |
+| `Esc` | cancel the current range, else close the graph |
 
 ## cluster
 
