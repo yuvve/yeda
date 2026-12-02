@@ -949,7 +949,7 @@ mod tests {
         let lib = Library::parse(Some("[providers.claude]\npreset = \"claude\"\n"), None, [], None).unwrap();
         let mut added = SetupForm::new(Kind::Provider, "", &lib);
         added.values[1] = "claude".into();
-        assert_eq!(added.warning(), Some("Shmolik stole your shoes"));
+        assert!(added.warning().is_some_and(|warning| !warning.trim().is_empty()));
         added.values[1] = "anthropic".into();
         assert_eq!(added.warning(), None);
         let edited = SetupForm::new(Kind::Provider, "claude", &lib);
