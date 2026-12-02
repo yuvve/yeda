@@ -1,8 +1,10 @@
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use serde_json::{Value, json};
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 use yeda_core::llm::{Bound, Documents, Protocol, Stop, StructuredOutput, Usage};
 
@@ -31,6 +33,7 @@ const NO_PAPER_NOTE: &str = "no PDF; summarized from metadata and notes only";
 const NO_SEARCH_NOTE: &str = "answered without web search, from what the model knows";
 
 static INSTALL: OnceLock<String> = OnceLock::new();
+static CLIENT_VERSIONS: LazyLock<Mutex<HashMap<String, Value>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The client's install id, which `{install}` stands for; set once at startup.
 pub fn set_install_id(id: String) {
@@ -53,8 +56,7 @@ fn secret(b: &Bound, stored: Option<&str>) -> Result<Option<String>> {
 
 /// Whether the stored credential is due for renewal before it is used.
 pub fn refresh_due(b: &Bound, stored: &str) -> bool {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_secs() as i64).unwrap_or_default();
-    crate::credential::of(&b.settings).is_ok_and(|c| c.refresh_due(stored, now))
+    crate::credential::of(&b.settings).is_ok_and(|c| c.refresh_due(stored, crate::sign_in::now()))
 }
 
 /// The renewed credential to store in place of `stored`.
@@ -62,16 +64,35 @@ pub fn refresh(b: &Bound, stored: &str) -> Result<String> {
     crate::credential::of(&b.settings)?.refresh(stored)
 }
 
+fn client_version(b: &Bound) -> Result<Option<String>> {
+    let Some(version) = &b.settings.client_version else { return Ok(None) };
+    let url = &version.url;
+    let mut cache = CLIENT_VERSIONS.lock().expect("client version cache poisoned");
+    let response = match cache.get(url) {
+        Some(response) => response,
+        None => cache.entry(url.clone()).or_insert(get(url, &[])?),
+    };
+    let value = version.pointer.get(response).and_then(Value::as_str)
+        .with_context(|| format!("{url}: no version at {}", version.pointer.as_str()))?;
+    Ok(Some(value.into()))
+}
+
 /// Every header a request carries: the client's name, the secret where the protocol puts it,
 /// and the provider's own.
 fn headers(b: &Bound, secret: Option<&str>) -> Result<Vec<(String, String)>> {
-    let fields = b.fields();
-    let mut headers = vec![("user-agent".to_string(), format!("yeda/{}", env!("CARGO_PKG_VERSION")))];
+    headers_with(b, secret, client_version(b)?.as_deref())
+}
+
+fn headers_with(b: &Bound, secret: Option<&str>, client_version: Option<&str>) -> Result<Vec<(String, String)>> {
+    let install = install_id();
+    let user_agent = b.user_agent(install, client_version)?.unwrap_or_else(|| concat!("yeda/", env!("CARGO_PKG_VERSION")).into());
+    let mut headers = vec![("user-agent".into(), user_agent)];
     if let Some(secret) = secret {
-        let name = fields.secret_header.clone().context("the protocol names no secret_header")?;
-        headers.push((name, format!("{}{secret}", fields.secret_prefix.unwrap_or_default())));
+        let fields = b.fields();
+        let name = fields.secret_header.context("the protocol names no secret_header")?;
+        headers.push((name, format!("{}{secret}", fields.secret_prefix.as_deref().unwrap_or_default())));
     }
-    headers.extend(b.headers(install_id())?);
+    headers.extend(b.headers(install, client_version)?);
     Ok(headers)
 }
 
@@ -169,8 +190,13 @@ fn data_url(pdf: &[u8]) -> String {
 fn body(b: &Bound, system: &str, text: &str, pdf: Option<&[u8]>, schema: Option<&Value>) -> Result<Value> {
     let mode = b.options.structured_output.unwrap_or(StructuredOutput::JsonSchema);
     let system = match (schema, mode) {
-        (Some(schema), StructuredOutput::JsonObject | StructuredOutput::Prompt) => format!("{system}\n\nAnswer with one JSON object that matches this JSON Schema:\n{schema}"),
-        _ => system.to_string(),
+        (Some(schema), StructuredOutput::JsonObject | StructuredOutput::Prompt) => Cow::Owned(format!("{system}\n\nAnswer with one JSON object that matches this JSON Schema:\n{schema}")),
+        _ => Cow::Borrowed(system),
+    };
+    let prefix = b.settings.system_prefix.as_deref();
+    let flat_system = || match prefix {
+        Some(prefix) => Cow::Owned(format!("{prefix}\n\n{system}")),
+        None => Cow::Borrowed(system.as_ref()),
     };
     let native = schema.filter(|_| mode == StructuredOutput::JsonSchema);
     let json_object = schema.is_some() && mode == StructuredOutput::JsonObject;
@@ -180,7 +206,7 @@ fn body(b: &Bound, system: &str, text: &str, pdf: Option<&[u8]>, schema: Option<
                 Some(pdf) => json!([{"type": "file", "file": {"filename": "paper.pdf", "file_data": data_url(pdf)}}, {"type": "text", "text": text}]),
                 None => json!(text),
             };
-            let mut body = json!({"model": b.model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]});
+            let mut body = json!({"model": b.model, "messages": [{"role": "system", "content": flat_system()}, {"role": "user", "content": user}]});
             if let Some(schema) = native {
                 body["response_format"] = json!({"type": "json_schema", "json_schema": {"name": "table_row", "strict": true, "schema": schema}});
             } else if json_object {
@@ -193,7 +219,7 @@ fn body(b: &Bound, system: &str, text: &str, pdf: Option<&[u8]>, schema: Option<
             if let Some(pdf) = pdf {
                 user.insert(0, json!({"type": "input_file", "filename": "paper.pdf", "file_data": data_url(pdf)}));
             }
-            let mut body = json!({"model": b.model, "instructions": system, "input": [{"role": "user", "content": user}], "store": false, "stream": true});
+            let mut body = json!({"model": b.model, "instructions": flat_system(), "input": [{"role": "user", "content": user}], "store": false, "stream": true});
             if let Some(schema) = native {
                 body["text"] = json!({"format": {"type": "json_schema", "name": "table_row", "strict": true, "schema": schema}});
             } else if json_object {
@@ -215,7 +241,11 @@ fn body(b: &Bound, system: &str, text: &str, pdf: Option<&[u8]>, schema: Option<
                 ]),
                 None => json!(text),
             };
-            let mut body = json!({"model": b.model, "system": system, "messages": [{"role": "user", "content": user}]});
+            let mut body = json!({"model": b.model, "messages": [{"role": "user", "content": user}]});
+            body["system"] = match prefix {
+                Some(prefix) => json!([{"type": "text", "text": prefix}, {"type": "text", "text": system}]),
+                None => Value::String(system.into_owned()),
+            };
             if let Some(schema) = native {
                 body["output_config"] = json!({"format": {"type": "json_schema", "schema": schema}});
             }
@@ -492,6 +522,15 @@ mod tests {
     }
 
     #[test]
+    fn claude_sends_its_system_prefix_as_a_separate_first_block() {
+        let claude = bound(&preset("claude"), "");
+        assert_eq!(body(&claude, "s", "t", None, None).unwrap()["system"], json!([
+            {"type": "text", "text": "You are Claude Code, Anthropic's official CLI for Claude."},
+            {"type": "text", "text": "s"},
+        ]));
+    }
+
+    #[test]
     fn papers_go_as_text_when_the_profile_says_so() {
         let text = || Ok("extracted".to_string());
         let prompt = Prompt { system: "s".into(), text: "t".into(), paper: Some(Paper { pdf: b"%PDF", text: &text }), schema: schema() };
@@ -510,11 +549,25 @@ mod tests {
         let or = headers(&bound(&preset("openrouter"), ""), Some("k")).unwrap();
         assert_eq!(header(&or, "HTTP-Referer"), Some("https://github.com/yuvve/yeda"));
         assert_eq!(header(&or, "X-OpenRouter-Title"), Some("yeda"));
+        assert_eq!(header(&or, "user-agent"), Some(version.as_str()));
         assert_eq!(header(&or, "x-opencode-session"), None);
         let claude = headers(&bound(&preset("anthropic"), ""), Some("k")).unwrap();
         assert_eq!((header(&claude, "x-api-key"), header(&claude, "authorization")), (Some("k"), None));
         let go = bound(&preset("opencode-go"), "");
         assert_eq!(header(&headers(&go, None).unwrap(), "x-opencode-session"), Some(go.session.as_str()));
+    }
+
+    #[test]
+    fn claude_uses_a_bearer_token_and_a_versioned_client_identity() {
+        let claude = bound(&preset("claude"), "");
+        let h = headers_with(&claude, Some("tok"), Some("9.9.9")).unwrap();
+        assert_eq!(header(&h, "authorization"), Some("Bearer tok"));
+        assert_eq!(header(&h, "user-agent"), Some("claude-code/9.9.9 (external, cli)"));
+        assert_eq!(header(&h, "x-app"), Some("cli"));
+        assert_eq!(header(&h, "x-api-key"), None);
+        assert!(header(&h, "anthropic-beta").unwrap().split(',').any(|beta| beta == "oauth-2025-04-20"));
+        let err = headers_with(&claude, Some("tok"), None).unwrap_err();
+        assert!(format!("{err:#}").contains("{client_version} has no value"));
     }
 
     #[test]
