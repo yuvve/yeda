@@ -1,0 +1,48 @@
+# The publishers yeda knows. `pdf` builds a paper's PDF URL from a DOI that starts with
+# `doi_prefix`; `[fulltext.patterns]` in yeda.toml adds more. `pages` tell the fetch window what
+# to do on a publisher page, directly or through an EZproxy host: `open` another page, or
+# `download` a URL. `{id}` in `path` matches letters and digits; `id_param` takes the id from
+# that query parameter instead.
+
+[acm]
+doi_prefix = "10.1145"
+pdf = "https://dl.acm.org/doi/pdf/{doi}"
+
+[aiaa]
+doi_prefix = "10.2514"
+pdf = "https://arc.aiaa.org/doi/pdf/{doi}"
+
+[frontiers]
+doi_prefix = "10.3389"
+pdf = "https://www.frontiersin.org/articles/{doi}/pdf"
+
+[ieee]
+host = "ieeexplore.ieee.org"
+pages = [
+    { path = "/document/{id}", open = "/stamp/stamp.jsp?tp=&arnumber={id}" },
+    { path = "/stamp/stamp.jsp", id_param = "arnumber", download = "/stampPDF/getPDF.jsp?tp=&arnumber={id}&ref=" },
+]
+
+[sage]
+doi_prefix = "10.1177"
+pdf = "https://journals.sagepub.com/doi/pdf/{doi}"
+
+[sciencedirect]
+host = "www.sciencedirect.com"
+pages = [{ path = "/science/article/pii/{id}", open = "/science/article/pii/{id}/pdfft" }]
+
+[siam]
+doi_prefix = "10.1137"
+pdf = "https://epubs.siam.org/doi/pdf/{doi}"
+
+[springer]
+doi_prefix = "10.1007"
+pdf = "https://link.springer.com/content/pdf/{doi}.pdf"
+
+[wiley]
+doi_prefix = "10.1002"
+pdf = "https://onlinelibrary.wiley.com/doi/pdfdirect/{doi}"
+
+[world-scientific]
+doi_prefix = "10.1142"
+pdf = "https://www.worldscientific.com/doi/pdf/{doi}"

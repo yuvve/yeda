@@ -20,7 +20,7 @@ pub struct Settings {
     pub location: Option<String>,
     /// Where the bundled browser saves downloads; clients have a default.
     pub downloads: Option<PathBuf>,
-    /// DOI prefix → PDF URL template with `{doi}`, added to `PATTERNS`.
+    /// DOI prefix → PDF URL template with `{doi}`, tried before the built-in rules.
     pub patterns: BTreeMap<String, String>,
 }
 
@@ -64,23 +64,63 @@ pub fn check_proxy_url(url: &str) -> Result<()> {
     crate::require_https(url)
 }
 
-/// Publishers whose PDF sits at a URL built from the DOI.
-// ponytail: a handful from the library; `[fulltext.patterns]` adds more without a release.
-pub const PATTERNS: &[(&str, &str)] = &[
-    ("10.1007", "https://link.springer.com/content/pdf/{doi}.pdf"),
-    ("10.1145", "https://dl.acm.org/doi/pdf/{doi}"),
-    ("10.2514", "https://arc.aiaa.org/doi/pdf/{doi}"),
-    ("10.1177", "https://journals.sagepub.com/doi/pdf/{doi}"),
-    ("10.1142", "https://www.worldscientific.com/doi/pdf/{doi}"),
-    ("10.1137", "https://epubs.siam.org/doi/pdf/{doi}"),
-    ("10.1002", "https://onlinelibrary.wiley.com/doi/pdfdirect/{doi}"),
-];
+const PUBLISHERS: &str = include_str!("publishers.toml");
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Publisher {
+    doi_prefix: Option<String>,
+    pdf: Option<String>,
+    host: Option<String>,
+    #[serde(default)]
+    pages: Vec<PageRule>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageRule {
+    path: String,
+    id_param: Option<String>,
+    open: Option<String>,
+    download: Option<String>,
+}
+
+fn parse_publishers() -> Result<BTreeMap<String, Publisher>> {
+    let publishers: BTreeMap<String, Publisher> = toml::from_str(PUBLISHERS).context("publishers.toml")?;
+    for (name, publisher) in &publishers {
+        if publisher.doi_prefix.is_some() != publisher.pdf.is_some() {
+            anyhow::bail!("publishers.toml: {name}: doi_prefix and pdf go together");
+        }
+        if !publisher.pages.is_empty() && publisher.host.is_none() {
+            anyhow::bail!("publishers.toml: {name}: pages need host");
+        }
+        for rule in &publisher.pages {
+            let path = &rule.path;
+            if rule.open.is_some() == rule.download.is_some() {
+                anyhow::bail!("publishers.toml: {name}: a page has either open or download");
+            }
+            if path.contains("{id}") == rule.id_param.is_some() {
+                anyhow::bail!("publishers.toml: {name}: {path}: the id comes from {{id}} in the path or from id_param, one of them");
+            }
+            if !path.starts_with('/') {
+                anyhow::bail!("publishers.toml: {name}: {path}: a path starts with /");
+            }
+        }
+    }
+    Ok(publishers)
+}
+
+fn publishers() -> &'static BTreeMap<String, Publisher> {
+    static PARSED: LazyLock<BTreeMap<String, Publisher>> = LazyLock::new(|| parse_publishers().expect("publishers.toml is valid, which a test checks"));
+    &PARSED
+}
 
 /// The publisher PDF URLs to try for `doi`, configured ones first.
 pub fn publisher_urls(doi: &str, settings: &Settings) -> Vec<String> {
     let prefix = doi.split('/').next().unwrap_or_default();
     let configured = settings.patterns.iter().map(|(p, t)| (p.as_str(), t.as_str()));
-    configured.chain(PATTERNS.iter().copied()).filter(|(p, _)| *p == prefix).map(|(_, t)| t.replace("{doi}", doi)).collect()
+    let built_in = publishers().values().filter_map(|p| Some((p.doi_prefix.as_deref()?, p.pdf.as_deref()?)));
+    configured.chain(built_in).filter(|(p, _)| *p == prefix).map(|(_, t)| t.replace("{doi}", doi)).collect()
 }
 
 /// `url` opened through `proxy`.
@@ -100,9 +140,13 @@ pub fn proxy_host(proxy: &str) -> Option<String> {
 pub fn proxied_host(url: &str, proxy_host: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
     let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    // EZproxy doubles existing hyphens so the dots it turns into hyphens stay unambiguous.
-    let host = host.replace('-', "--").replace('.', "-");
+    let host = ezproxy_label(host);
     Some(format!("{scheme}://{host}.{proxy_host}{path}"))
+}
+
+fn ezproxy_label(host: &str) -> String {
+    // EZproxy doubles existing hyphens so the dots it turns into hyphens stay unambiguous.
+    host.replace('-', "--").replace('.', "-")
 }
 
 /// What an HTML page says, for a log line: its title, else the start of its visible text.
@@ -134,47 +178,49 @@ pub fn page_gist(html: &str) -> String {
     squeeze(&text).chars().take(200).collect()
 }
 
-/// What to do on an IEEE Xplore page, directly or through a proxy.
+/// What the fetch window does on a publisher page.
 #[derive(Debug, PartialEq)]
-pub enum Ieee {
-    /// A document page: open its PDF page, as the PDF button does.
-    Document { stamp: String },
-    /// The PDF page, which shows the PDF in a frame: download it.
-    Stamp { pdf: String },
+pub enum PageAction {
+    Open(String),
+    Download(String),
 }
 
-pub fn ieee(page: &str) -> Option<Ieee> {
+/// The action the publisher rules give `page`, directly or through an EZproxy host.
+pub fn page_action(page: &str) -> Option<PageAction> {
     let (scheme, rest) = page.split_once("://")?;
-    let (host, path) = rest.split_once('/')?;
-    if !(host == "ieeexplore.ieee.org" || host.starts_with("ieeexplore-ieee-org.")) {
-        return None;
-    }
-    let (number, document) = match path.strip_prefix("document/") {
-        Some(rest) => (rest.split(['/', '?', '#']).next()?, true),
-        None => (path.strip_prefix("stamp/stamp.jsp?")?.split('&').find_map(|p| p.strip_prefix("arnumber="))?, false),
+    let rest = rest.split('#').next()?;
+    let (rest, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let (host, path) = rest.split_at(rest.find('/')?);
+    publishers().values()
+        .filter(|p| p.host.as_deref().is_some_and(|publisher| serves(publisher, host)))
+        .flat_map(|p| &p.pages)
+        .find_map(|rule| {
+            let id = rule_id(rule, path, query)?;
+            let url = |template: &str| format!("{scheme}://{host}{}", template.replace("{id}", id));
+            if let Some(open) = &rule.open {
+                Some(PageAction::Open(url(open)))
+            } else {
+                rule.download.as_deref().map(|download| PageAction::Download(url(download)))
+            }
+        })
+}
+
+fn serves(publisher: &str, host: &str) -> bool {
+    host == publisher || host.split_once('.').is_some_and(|(label, _)| label == ezproxy_label(publisher))
+}
+
+fn rule_id<'a>(rule: &PageRule, path: &'a str, query: &'a str) -> Option<&'a str> {
+    let id = if let Some(param) = rule.id_param.as_deref() {
+        if path != rule.path {
+            return None;
+        }
+        query.split('&').filter_map(|pair| pair.split_once('=')).find_map(|(name, value)| (name == param).then_some(value))?
+    } else {
+        let (before, after) = rule.path.split_once("{id}")?;
+        let rest = path.strip_prefix(before)?;
+        rest.strip_suffix('/').unwrap_or(rest).strip_suffix(after)?
     };
-    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    Some(match document {
-        true => Ieee::Document { stamp: format!("{scheme}://{host}/stamp/stamp.jsp?tp=&arnumber={number}") },
-        false => Ieee::Stamp { pdf: format!("{scheme}://{host}/stampPDF/getPDF.jsp?tp=&arnumber={number}&ref=") },
-    })
-}
-
-/// ScienceDirect's PDF link for a `/science/article/pii/<PII>` page, directly or through the
-/// proxy; the article page has no `citation_pdf_url`.
-pub fn sciencedirect_pdf(page: &str) -> Option<String> {
-    let (scheme, rest) = page.split_once("://")?;
-    let (host, path) = rest.split_once('/')?;
-    if !(host == "www.sciencedirect.com" || host.starts_with("www-sciencedirect-com.")) {
-        return None;
-    }
-    let pii = path.split(['?', '#']).next()?.strip_prefix("science/article/pii/")?;
-    if pii.is_empty() || !pii.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return None;
-    }
-    Some(format!("{scheme}://{host}/science/article/pii/{pii}/pdfft"))
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(id)
 }
 
 /// `url` as a direct download may fetch it: over `https://` (a plain `http://` one is upgraded),
@@ -201,7 +247,7 @@ pub fn direct_url(url: &str) -> anyhow::Result<String> {
 }
 
 /// Whether `authority` (a host and maybe a port) names a host on the internet.
-fn public_host(authority: &str) -> bool {
+pub fn public_host(authority: &str) -> bool {
     if let Some(v6) = authority.strip_prefix('[') {
         let Some((ip, port)) = v6.split_once(']') else { return false };
         return (port.is_empty() || port.starts_with(':')) && ip.parse::<Ipv6Addr>().is_ok_and(public_v6);
@@ -216,6 +262,14 @@ fn public_host(authority: &str) -> bool {
     // Only a local search domain resolves a dotless name.
     let local = [".localhost", ".local", ".internal", ".home.arpa"].iter().any(|s| format!(".{host}").ends_with(s));
     host.contains('.') && !local
+}
+
+/// Whether a resolved address can be used for a public request.
+pub fn public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => public_v4(ip),
+        std::net::IpAddr::V6(ip) => public_v6(ip),
+    }
 }
 
 fn public_v4(ip: Ipv4Addr) -> bool {
@@ -324,24 +378,32 @@ mod tests {
     }
 
     #[test]
-    fn finds_sciencedirect_pdfs() {
+    fn every_publisher_parses() {
+        parse_publishers().unwrap();
+    }
+
+    #[test]
+    fn opens_sciencedirect_viewer() {
         let proxied = "https://www-sciencedirect-com.proxy.lib.ltu.se/science/article/pii/S092523121400808X";
-        assert_eq!(sciencedirect_pdf(proxied), Some(format!("{proxied}/pdfft")));
-        assert_eq!(sciencedirect_pdf("https://www.sciencedirect.com/science/article/pii/S0925?via%3Dihub").as_deref(), Some("https://www.sciencedirect.com/science/article/pii/S0925/pdfft"));
-        assert_eq!(sciencedirect_pdf(&format!("{proxied}/pdfft")), None);
-        assert_eq!(sciencedirect_pdf("https://www.sciencedirect.com/journal/x"), None);
+        assert_eq!(page_action(proxied), Some(PageAction::Open(format!("{proxied}/pdfft"))));
+        assert_eq!(
+            page_action("https://www.sciencedirect.com/science/article/pii/S0925?via%3Dihub"),
+            Some(PageAction::Open("https://www.sciencedirect.com/science/article/pii/S0925/pdfft".into()))
+        );
+        assert_eq!(page_action(&format!("{proxied}/pdfft")), None);
+        assert_eq!(page_action("https://www.sciencedirect.com/journal/x"), None);
     }
 
     #[test]
     fn finds_ieee_pages() {
         let proxied = "ieeexplore-ieee-org.proxy.lib.ltu.se";
-        let stamp = |n: &str, host: &str| Some(Ieee::Document { stamp: format!("https://{host}/stamp/stamp.jsp?tp=&arnumber={n}") });
-        assert_eq!(ieee("https://ieeexplore-ieee-org.proxy.lib.ltu.se/document/10015635/"), stamp("10015635", proxied));
-        assert_eq!(ieee("https://ieeexplore.ieee.org/document/8993024"), stamp("8993024", "ieeexplore.ieee.org"));
-        let pdf = Some(Ieee::Stamp { pdf: format!("https://{proxied}/stampPDF/getPDF.jsp?tp=&arnumber=10015635&ref=") });
-        assert_eq!(ieee("https://ieeexplore-ieee-org.proxy.lib.ltu.se/stamp/stamp.jsp?tp=&arnumber=10015635"), pdf);
-        assert_eq!(ieee("https://ieeexplore.ieee.org/search/x"), None);
-        assert_eq!(ieee("https://link.springer.com/document/123"), None);
+        let stamp = |n: &str, host: &str| Some(PageAction::Open(format!("https://{host}/stamp/stamp.jsp?tp=&arnumber={n}")));
+        assert_eq!(page_action("https://ieeexplore-ieee-org.proxy.lib.ltu.se/document/10015635/"), stamp("10015635", proxied));
+        assert_eq!(page_action("https://ieeexplore.ieee.org/document/8993024"), stamp("8993024", "ieeexplore.ieee.org"));
+        let pdf = Some(PageAction::Download(format!("https://{proxied}/stampPDF/getPDF.jsp?tp=&arnumber=10015635&ref=")));
+        assert_eq!(page_action("https://ieeexplore-ieee-org.proxy.lib.ltu.se/stamp/stamp.jsp?tp=&arnumber=10015635#pdf"), pdf);
+        assert_eq!(page_action("https://ieeexplore.ieee.org/search/x"), None);
+        assert_eq!(page_action("https://link.springer.com/document/123"), None);
     }
 
     #[test]
@@ -381,6 +443,7 @@ mod tests {
         let settings = Settings::default();
         let proxy = "https://login.proxy.lib.ltu.se/login?url={url}";
         assert_eq!(publisher_urls("10.1007/s10514-020-09902-z", &settings), ["https://link.springer.com/content/pdf/10.1007/s10514-020-09902-z.pdf"]);
+        assert_eq!(publisher_urls("10.3389/frobt.2025.1605405", &settings), ["https://www.frontiersin.org/articles/10.3389/frobt.2025.1605405/pdf"]);
         assert!(publisher_urls("10.1109/x", &settings).is_empty());
         assert_eq!(proxied("https://doi.org/10.1/x", proxy), "https://login.proxy.lib.ltu.se/login?url=https://doi.org/10.1/x");
         assert_eq!(proxy_host(proxy).as_deref(), Some("proxy.lib.ltu.se"));

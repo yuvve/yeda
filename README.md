@@ -44,7 +44,7 @@ One row per paper, one column per question, filled in by an LLM (`:summarize`). 
 
 - **Collect:** by DOI, arXiv ID or ISBN (`:add`), by hand (`:new`), or from Zotero with annotations, notes, tag colours and saved searches (`yeda import`).
 - **Organize:** collections, tags, reading status, search and saved searches.
-- **Fetch:** PDFs from open access or through your library's proxy (`:fetch`).
+- **Fetch:** PDFs from open access or through your library's proxy (`:fetch`). [Configure PDF URL patterns](CONFIG.md#fetching-pdfs) for other publishers.
 - **Cite:** BibTeX or a citation style (`:cite`).
 - **Critique:** `:critic` has an LLM review the selected paper and check its references; the findings show in the reader as a separate, read-only set of annotations.
 - **Sync:** the library through git (`:sync`).
