@@ -564,6 +564,14 @@ pub struct App {
     pub visible: Vec<usize>,
     pub sel: usize,
     pub page: usize,
+    /// The first reference the list showed in the last frame; the next frame scrolls from there.
+    pub list_offset: usize,
+    /// The `visible` position each line of the reference list's last frame shows, from its top.
+    pub list_row_item: Vec<usize>,
+    /// The next frame scrolls the reference list so the selection is in the middle.
+    pub center: bool,
+    /// Reference rows wrap their title within the column instead of being cut.
+    pub wrap: bool,
     /// What the last frame drew where: lists with their scroll offset, then whole columns.
     pub clickable: Vec<(Pane, Rect, Option<usize>)>,
     /// Keys typed so far of a longer binding, such as the first `g` of `g g`.
@@ -738,6 +746,10 @@ impl App {
             visible: Vec::new(),
             sel: 0,
             page: 10,
+            list_offset: 0,
+            list_row_item: Vec::new(),
+            center: false,
+            wrap: false,
             clickable: Vec::new(),
             pending: Vec::new(),
             pending_d: false,
@@ -1353,6 +1365,8 @@ impl App {
             "undo" => self.undo_or_redo(false),
             "redo" => self.undo_or_redo(true),
             "column" => self.focus = !self.focus,
+            "center" => self.center = self.pane == Pane::List,
+            "wrap" => self.wrap = !self.wrap,
             "filter" => self.open_filter(),
             "sort" => {
                 self.sort_sel = SortField::ALL.iter().position(|f| *f == self.sort.field).unwrap_or(0);
@@ -4993,8 +5007,12 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.pane = pane;
                 if let Some(offset) = offset {
-                    let row = offset + (m.row - area.y) as usize;
-                    let at = if pane == Pane::Sidebar { self.side_row_item.get(row).copied().unwrap_or(self.side_visible.len() - 1) } else { row };
+                    let line = (m.row - area.y) as usize;
+                    let at = match pane {
+                        Pane::Sidebar => self.side_row_item.get(offset + line).copied().unwrap_or(self.side_visible.len() - 1),
+                        Pane::List => self.list_row_item.get(line).copied().unwrap_or(usize::MAX),
+                        Pane::Right => offset + line,
+                    };
                     self.move_to(at);
                 }
             }

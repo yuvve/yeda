@@ -518,9 +518,10 @@ MAIN WINDOW
   Reading status: ✦ new, ○ to read, ◐ in progress, ● read; r changes it.
   / searches, s sorts, v marks papers to act on together.
   h/l or Tab move between columns, j/k within one, and c shows the current
-  column alone. Below 120 columns the right column is hidden, below 80 the
-  library column too. A click selects and focuses; the wheel moves the
-  selection.
+  column alone. w wraps long titles in the reference list, and z z scrolls
+  it so the selected paper is in the middle. Below 120 columns the right
+  column is hidden, below 80 the library column too. A click selects and
+  focuses; the wheel moves the selection.
 
   Every other row of the reference list and of a table is shaded a little
   lighter than the terminal's background, so a line is easy to follow. A
