@@ -270,7 +270,8 @@ pub fn request(commands: &[(&str, &str)], lib: &Library, targets: &[&Ref], marke
     s += &crate::search::FILTER_FIELDS.iter().map(|(f, _)| *f).collect::<Vec<_>>().join(", ");
     let _ = writeln!(s, "\nstatus values: {}", crate::library::STATUSES.join(", "));
     s += "syntax: a space between terms means AND; | inside one term means OR (tag:ml|vision); ! before a word or a field's value means NOT (tag:!read); quotes keep a phrase together (status:\"To Read\"); there are no parentheses. Matching is fuzzy; ^word$ matches exactly.\n\
-unread means status New or To Read: status:New|\"To Read\". \"Not Read\" is status:!^Read$.\n</search>\n\n";
+unread means status New or To Read: status:New|\"To Read\". \"Not Read\" is status:!^Read$.\n\
+pdf:yes has a PDF, pdf:no has none.\n</search>\n\n";
 
     let names = |of: fn(&Ref) -> &[String]| -> String {
         let all: BTreeSet<String> = lib.refs.iter().flat_map(|r| of(r).iter().map(|n| data(n))).collect();
@@ -379,6 +380,8 @@ mod tests {
         let mut hits = |query: &str| ["New", "To Read", "In Progress", "Read"].map(|s| searcher.matches(&crate::search::parse(query), &with(s)));
         assert_eq!(hits(r#"status:New|"To Read""#), [true, true, false, false]);
         assert_eq!(hits("status:!^Read$"), [true, true, true, false]);
+        assert!(searcher.matches(&crate::search::parse("pdf:no"), &with("New")));
+        assert!(!searcher.matches(&crate::search::parse("pdf:yes"), &with("New")));
     }
 
     #[test]

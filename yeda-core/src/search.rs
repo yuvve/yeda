@@ -57,7 +57,7 @@ pub fn parse(q: &str) -> Query {
 }
 
 /// The fields a filter form offers, as `(field name, label)`.
-pub const FILTER_FIELDS: [(&str, &str); 8] = [
+pub const FILTER_FIELDS: [(&str, &str); 9] = [
     ("author", "Author"),
     ("title", "Title"),
     ("year", "Year"),
@@ -66,6 +66,7 @@ pub const FILTER_FIELDS: [(&str, &str); 8] = [
     ("status", "Status"),
     ("type", "Type"),
     ("doi", "DOI"),
+    ("pdf", "PDF"),
 ];
 
 /// Writes a query that `parse` reads back as these field terms and free text.
@@ -116,6 +117,7 @@ fn field_values(r: &Ref, name: &str) -> Vec<String> {
         "coll" | "collection" => r.collections.clone(),
         "key" => vec![r.key.clone()],
         "status" => vec![r.status.clone()],
+        "pdf" => vec![if r.pdfs.is_empty() { "no" } else { "yes" }.to_string()],
         other => r
             .extra
             .get(other)
@@ -225,7 +227,7 @@ impl Searcher {
         let mut found: Vec<FieldHit> = Vec::new();
         for (name, value) in &q.fields {
             let field = match name.as_str() {
-                "text" => continue,
+                "text" | "pdf" => continue,
                 "author" | "authors" => "authors",
                 "tag" => "tags",
                 "coll" | "collection" => "collections",
@@ -380,6 +382,28 @@ mod tests {
         assert!(!s.matches(&parse("year:2021"), &r));
         assert!(!s.matches(&parse("author:doe"), &r));
         assert!(!s.matches(&parse("quantum"), &r));
+    }
+
+    #[test]
+    fn pdf_field_matches_whether_a_reference_has_a_pdf() {
+        let with = Ref {
+            key: "a".into(),
+            pdfs: vec![crate::library::Pdf { id: "1".into(), location: "papers".into(), path: "a.pdf".into() }],
+            ..Default::default()
+        };
+        let without = Ref { key: "b".into(), ..Default::default() };
+        let mut s = Searcher::new();
+        for (query, expected) in [
+            ("pdf:yes", [true, false]),
+            ("pdf:no", [false, true]),
+            ("pdf:!yes", [false, true]),
+            ("pdf:yes|no", [true, true]),
+        ] {
+            let q = parse(query);
+            assert_eq!([s.matches(&q, &with), s.matches(&q, &without)], expected, "{query}");
+        }
+        assert!(s.field_hits(&parse("pdf:yes"), &with).is_empty());
+        assert_eq!(suggestions(&[with, without], "pdf"), ["no", "yes"]);
     }
 
     #[test]

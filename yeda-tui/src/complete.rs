@@ -205,6 +205,7 @@ mod tests {
         assert_eq!(Completion::of(&words, "swarm tag:g").unwrap().line(), "swarm tag:\"generative models\"");
         assert_eq!(Completion::of(&words, "au").unwrap().candidates, ["author:"]);
         assert_eq!(Completion::of(&words, "tag:").unwrap().candidates, ["tag:", "tag:\"generative models\"", "tag:ml"]);
+        assert_eq!(Completion::of(&words, "pdf:").unwrap().candidates, ["pdf:", "pdf:no"]);
     }
 
     #[test]
