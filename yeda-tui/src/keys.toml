@@ -55,8 +55,9 @@
 "N" = "neighbourhood"
 "a" = "graph-add"
 "v" = "graph-mark"
+"V" = "graph-range"
 "o" = "graph-open"
-"Esc" = "graph close"
+"Esc" = "graph-escape"
 
 [keys.cluster]
 "Enter" = "cluster-go"

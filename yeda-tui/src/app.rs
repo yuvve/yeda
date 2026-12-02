@@ -289,6 +289,7 @@ pub struct GraphView {
     explored: Vec<String>,
     /// Marks follow work ids when a rebuild renumbers the nodes.
     pub marked: BTreeSet<String>,
+    visual: Option<(usize, BTreeSet<String>)>,
     pub row_item: Vec<usize>,
 }
 
@@ -324,6 +325,13 @@ impl GraphTab {
 }
 
 impl GraphView {
+    fn extend_visual(&mut self, entries: &[(String, usize)]) {
+        let Some((anchor, base)) = &self.visual else { return };
+        let (first, last) = (self.nbr.min(*anchor), self.nbr.max(*anchor));
+        self.marked.clone_from(base);
+        self.marked.extend(entries.iter().take(last + 1).skip(first).map(|&(_, i)| self.graph.nodes[i].id.clone()));
+    }
+
     /// The current tab's papers, as `(mark, node)`, by global citations or year; the top lists
     /// mark how many seeds each is cited by (▲) or cites (▼), co-cited papers how many works cite both (×).
     pub fn entries(&self) -> Vec<(String, usize)> {
@@ -1205,7 +1213,20 @@ impl App {
                     _ => Pane::Sidebar,
                 }
             }
-            "graph-go" => self.graph_go(),
+            "graph-go" => {
+                if self.graph.as_mut().and_then(|g| g.visual.take()).is_none() {
+                    self.graph_go();
+                }
+            }
+            "graph-escape" => {
+                if let Some(g) = &mut self.graph
+                    && let Some((_, before)) = g.visual.take()
+                {
+                    g.marked = before;
+                } else {
+                    self.graph_command("close", false, "graph close");
+                }
+            }
             "graph-back" => self.graph_back(),
             "graph-tab" | "graph-tab-back" => {
                 if let Some(g) = &mut self.graph {
@@ -1213,12 +1234,14 @@ impl App {
                     let step = if name == "graph-tab" { 1 } else { GraphTab::ALL.len() - 1 };
                     g.tab = GraphTab::ALL[(at + step) % GraphTab::ALL.len()];
                     g.nbr = 0;
+                    g.visual = None;
                 }
             }
             "graph-sort" => {
                 if let Some(g) = &mut self.graph {
                     g.by_year = !g.by_year;
                     g.nbr = 0;
+                    g.visual = None;
                 }
             }
             "graph-add" => self.graph_add(),
@@ -1226,11 +1249,23 @@ impl App {
                 if let Some(g) = &mut self.graph
                     && let Some(&(_, i)) = g.entries().get(g.nbr)
                 {
+                    g.visual = None;
                     let id = &g.graph.nodes[i].id;
                     if !g.marked.remove(id) {
                         g.marked.insert(id.clone());
                     }
                     self.step(1);
+                }
+            }
+            "graph-range" => {
+                if let Some(g) = &mut self.graph
+                    && g.visual.take().is_none()
+                {
+                    let entries = g.entries();
+                    if g.nbr < entries.len() {
+                        g.visual = Some((g.nbr, g.marked.clone()));
+                        g.extend_visual(&entries);
+                    }
                 }
             }
             "graph-open" => self.graph_open(),
@@ -5059,7 +5094,9 @@ impl App {
             }
             Pane::Right if self.right == RightView::Graph => {
                 if let Some(g) = &mut self.graph {
-                    g.nbr = i.min(g.entries().len().saturating_sub(1));
+                    let entries = g.entries();
+                    g.nbr = i.min(entries.len().saturating_sub(1));
+                    g.extend_visual(&entries);
                 }
             }
             Pane::Right if self.right == RightView::Tables => {
@@ -5273,6 +5310,7 @@ impl App {
             opened,
             explored,
             marked,
+            visual: None,
             row_item: vec![],
         });
         self.right = RightView::Graph;
@@ -5294,6 +5332,7 @@ impl App {
         {
             g.sel = i;
             g.nbr = 0;
+            g.visual = None;
         }
     }
 
@@ -5301,6 +5340,7 @@ impl App {
         let Some(g) = &mut self.graph else { return };
         g.sel = i;
         g.nbr = 0;
+        g.visual = None;
         // Move the list too, so the details and other commands follow the graph.
         if let Some(key) = g.graph.nodes[i].key.clone()
             && let Some(pos) = self.visible.iter().position(|&r| self.lib.refs[r].key == key)
@@ -5379,7 +5419,8 @@ impl App {
     }
 
     fn graph_add(&mut self) {
-        let Some(g) = &self.graph else { return };
+        let Some(g) = &mut self.graph else { return };
+        g.visual = None;
         let picked: Vec<&graph::Node> = if g.marked.is_empty() {
             self.graph_target().into_iter().collect()
         } else {
@@ -5648,6 +5689,7 @@ pub(crate) mod tests {
             sel: 0, nbr: 0, scope: "the selection".into(), tab: super::GraphTab::Seeds,
             by_year: false, back: vec![], ego: false, scroll: 0, scroll_for: None, seeds: vec![],
             opened: vec![], explored: vec![], marked: Default::default(), row_item: vec![],
+            visual: None,
         });
         app.right = super::RightView::Graph;
         app.pane = super::Pane::Right;
@@ -5671,6 +5713,28 @@ pub(crate) mod tests {
         assert_eq!(yeda_core::ids::split_ids(ids), ["10.1/a", "10.1/b"]);
         app.choose(super::Pick::Unfile);
         assert!(matches!(app.job, Some(super::Job::Fetch(batch)) if batch.keep_view));
+    }
+
+    #[test]
+    fn graph_range_shrinks_cancels_and_adds_the_committed_papers() {
+        let nodes = ["a", "b", "c", "d"].into_iter().enumerate().map(|(i, name)| {
+            let mut n = graph_seed(name, name, 4 - i as u64);
+            n.doi = Some(format!("10.1/{name}"));
+            n
+        }).collect();
+        let mut app = graph_app(nodes);
+        for key in ['v', 'V', 'j', 'j', 'k'] {
+            app.on_key(KeyCode::Char(key).into());
+        }
+        let marks = |app: &super::App| app.graph.as_ref().unwrap().marked.iter().cloned().collect::<Vec<_>>();
+        assert_eq!(marks(&app), ["a", "b", "c"]);
+        app.on_key(KeyCode::Esc.into());
+        assert_eq!(marks(&app), ["a"]);
+        for key in ['V', 'j', 'V', 'k', 'a'] {
+            app.on_key(KeyCode::Char(key).into());
+        }
+        let (ids, _) = app.pending_add.as_ref().unwrap();
+        assert_eq!(yeda_core::ids::split_ids(ids), ["10.1/a", "10.1/c", "10.1/d"]);
     }
 
     #[test]

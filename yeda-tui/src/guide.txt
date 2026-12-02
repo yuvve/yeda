@@ -125,10 +125,12 @@ CITATION GRAPH  ( :graph [citations] )
   rebuilt with its citing works, its full reference list and everything
   ranked over all seeds. The next :graph starts over; what was fetched stays
   cached. Long titles wrap in the list. j/k pick a paper, Enter opens it,
-  Backspace goes back, and v marks papers. a adds the marked papers (or
-  the picked one) by DOI and leaves the graph focused. o opens a paper's
-  DOI in the browser, N shows only the selected paper and its direct links
-  (again for all), and Esc (or q anywhere, or :graph close) closes the graph.
+  Backspace goes back, and v marks one paper. V marks a range as you move;
+  V or Enter finishes the range, and Esc cancels it. a adds the marked
+  papers (or the picked one) by DOI and leaves the graph focused. o opens a
+  paper's DOI in the browser, and N shows only the selected paper and its
+  direct links (again for all). Esc outside a range, q, or :graph close
+  closes the graph.
 
   A busy year takes up to four rows, and labels go to the most important
   papers first: the selected one, the picked one, the listed ones, the
