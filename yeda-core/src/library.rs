@@ -72,6 +72,20 @@ impl Default for Ref {
     }
 }
 
+impl Ref {
+    /// Appends missing tags in order and returns whether any were added.
+    pub fn add_tags<S: AsRef<str>>(&mut self, tags: &[S]) -> bool {
+        let before = self.tags.len();
+        for tag in tags {
+            let tag = tag.as_ref();
+            if !self.tags.iter().any(|t| t == tag) {
+                self.tags.push(tag.to_owned());
+            }
+        }
+        self.tags.len() != before
+    }
+}
+
 /// A WebDAV server holding PDFs as plain files, `<citekey>/<file>` like a local location. The
 /// password is never part of the library: clients keep it in the system secret store.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -694,6 +708,14 @@ fn expand_home(p: &str, home: Option<&Path>) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn add_tags_appends_only_new_tags() {
+        let mut r = Ref { tags: vec!["ml".into()], ..Default::default() };
+        assert!(r.add_tags(&["ml", "cv", "cv"]));
+        assert_eq!(r.tags, ["ml", "cv"]);
+        assert!(!r.add_tags(&["ml", "cv"]));
+    }
+
     #[test]
     fn llm_defaults_pick_a_profile_per_feature() {
         let one = "[providers.p]\npreset = \"anthropic\"\n[llm.a]\nprovider = \"p\"\nmodel = \"a\"\n";

@@ -20,7 +20,7 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("filter", "filter by field, with suggestions from the library"),
     ("sort", "sort"),
     ("clear", "cancel a range, else unmark all, else clear this column's search, else clear every search"),
-    ("add", "add by DOI, arXiv ID or ISBN, into a collection you pick; a pasted list adds each"),
+    ("add", "add by DOI, arXiv ID or ISBN, into a collection and with tags you pick (Ctrl-S adds); a pasted list adds each"),
     ("open", "open the PDF in the reader (yeda read)"),
     ("edit", "edit the reference file in $EDITOR; on a saved search in the library column, its name, query and sort"),
     ("note", "edit the reference's note in $EDITOR"),
@@ -69,7 +69,7 @@ pub const ACTIONS: &[(&str, &str)] = &[
 ];
 
 pub const COMMANDS: &[(&str, &str)] = &[
-    (":add [--to <collection>] [DOI, arXiv ID or ISBN …]", "add these, or the ones typed in a prompt; with --to, into that collection without asking, and references already in the library join it too"),
+    (":add [--to <collection>] [--tag <tag>]… [DOI, arXiv ID or ISBN …]", "add these, or the ones typed in a prompt; you pick the collection, then the tags; with --to, into that collection without asking, and references already in the library join it too; --tag picks tags ahead (with --to, without asking); tags also go on references already in the library"),
     (":do [--llm <profile>] <request>", "have the LLM turn a request into commands, such as add, fetch and summarize; you approve the plan before it runs, and undo takes it all back"),
     (":search <query>", "show only the references the query matches, in the library column; the same as typing it after the search key"),
     (":save <name>", "save the current search"),
@@ -79,7 +79,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (":cancel", "stop summarizing after the current paper"),
     (":export <table> <file.csv>", "export a table"),
     (":attach <file.pdf> [location]", "add a PDF, copying or uploading it to a location"),
-    (":new", "add a reference by hand, into the selected collection; Ctrl-S saves"),
+    (":new", "add a reference by hand, into the selected collection, with the tags you type; Ctrl-S saves"),
     (":cache", "download the selected or marked references' remote PDFs that are missing here or changed on the server"),
     (":storage migrate <location>", "copy the PDFs in the default location there, keeping their annotations, then make it the default; the originals stay"),
     (":detach", "remove one of the selected reference's PDFs with its annotations; the file stays where it is"),

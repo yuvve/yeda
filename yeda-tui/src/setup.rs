@@ -221,6 +221,7 @@ impl SetupForm {
                 ]
                 .into_iter()
                 .chain(EXTRAS.map(extra))
+                .chain([r.tags.join("; ")])
                 .collect()
             }
         };
@@ -416,6 +417,7 @@ impl SetupForm {
                 ("Journal", ""),
                 ("Publisher", ""),
                 ("Abstract", "Ctrl-G edits it in $EDITOR"),
+                ("Tags", "separated by ;"),
             ],
             Kind::Search => &[
                 ("Name", ""),
@@ -682,11 +684,13 @@ impl SetupForm {
             doi: Some(v[4].to_lowercase()).filter(|d| !d.is_empty()),
             ..Default::default()
         };
-        for (k, value) in EXTRAS.iter().zip(&v[5..]) {
+        for (k, value) in EXTRAS.iter().zip(&v[5..9]) {
             if !value.is_empty() {
                 r.extra.insert(k.to_string(), (*value).into());
             }
         }
+        let tags: Vec<_> = v[9].split(';').map(str::trim).filter(|t| !t.is_empty()).collect();
+        r.add_tags(&tags);
         Ok(r)
     }
 }
@@ -1268,7 +1272,8 @@ mod tests {
 
     #[test]
     fn builds_references() {
-        let lib = Library::parse(None, None, [], None).unwrap();
+        let lib = Library::parse(None, None, [("paper".into(), "title = \"Paper\"\ntags = [\"a\", \"b\"]\n".into())], None).unwrap();
+        assert_eq!(SetupForm::new(Kind::Reference, "paper", &lib).values[9], "a; b");
         let mut f = SetupForm::new(Kind::Reference, "", &lib);
         assert_eq!((f.values[0].as_str(), f.old.as_deref(), f.secret()), ("article", None, None));
         assert!(f.section().is_err());
@@ -1276,9 +1281,11 @@ mod tests {
         assert!(f.section().unwrap_err().to_string().contains("year"));
         f.values[3] = "2021".into();
         f.values[5] = "https://example.com".into();
+        f.values[9] = "ml; ; cv".into();
         let Ok((_, Setup::Reference(r))) = f.section() else { panic!() };
         assert_eq!((r.kind.as_str(), r.title.as_str(), r.authors.len(), r.year, r.doi), ("report", "Swarms", 2, Some(2021), None));
         assert_eq!(r.extra.keys().collect::<Vec<_>>(), ["url"]);
         assert_eq!(r.status, "New");
+        assert_eq!(r.tags, ["ml", "cv"]);
     }
 }
