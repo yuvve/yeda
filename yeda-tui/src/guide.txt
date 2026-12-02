@@ -28,7 +28,7 @@ EXACT MATCHES
 FIELDS
 
   name:value searches only one field:
-    author  title  year  doi  type  tag  coll (collection)  key  status
+    author  title  year  doi  type  tag  coll (collection)  key  status  pdf
   Any other field in a reference file also works (journal:, publisher:,
   abstract:, ...), as does any table column.
 
@@ -36,6 +36,7 @@ FIELDS
     coll:^thesis              in "thesis" or any sub-collection of it
     year:2023|2024|2025       years are text, so list them; there are no ranges
     doi:""                    the field is empty: references without a DOI
+    pdf:no                    references without a PDF (pdf:yes: with one)
 
   text: searches the text of the reference's PDFs. It matches exactly
   rather than fuzzily, ignoring case and line breaks:
@@ -62,7 +63,7 @@ FIELDS
 FILTER  ( f )
 
   A form with one box per field (author, title, year, tag, collection,
-  status, type, DOI) plus free text. It edits the same query as /, so
+  status, type, DOI, PDF) plus free text. It edits the same query as /, so
   everything above works inside the boxes, | and ! included. Enter opens a
   field, dd clears it, Ctrl-X clears all fields, Ctrl-S applies the filter
   and Esc closes without applying.

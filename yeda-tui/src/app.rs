@@ -6437,7 +6437,7 @@ columns = ["group"]
         let refs = [("a".into(), "title = \"A\"\nauthors = [\"Smith, Jane\"]\n".into())];
         let lib = yeda_core::library::Library::parse(None, None, refs, None).unwrap();
         let mut app = super::App::new("/tmp".into(), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
-        let mut values = vec![String::new(); 9];
+        let mut values = vec![String::new(); yeda_core::search::FILTER_FIELDS.len() + 1];
         values[0] = "smith".into();
         app.form = Some(super::FilterForm { values, sel: 0, other: Vec::new() });
         app.mode = super::Mode::Filter;
