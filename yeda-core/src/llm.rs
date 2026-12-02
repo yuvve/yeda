@@ -300,7 +300,7 @@ impl Usage {
     }
 }
 
-const VARIABLES: [&str; 6] = ["app", "version", "repository", "install", "session", "request"];
+const VARIABLES: [&str; 7] = ["app", "version", "repository", "install", "session", "request", "client_version"];
 
 /// A header or parameter value with `{variable}`s; `{{` and `}}` are literal braces.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -333,6 +333,8 @@ pub struct Vars<'a> {
     /// Filled in by the client; a template that uses it fails without one.
     pub install: Option<&'a str>,
     pub session: &'a str,
+    /// The provider's client version, fetched by the client.
+    pub client_version: Option<&'a str>,
 }
 
 impl Template {
@@ -371,6 +373,7 @@ impl Template {
                 Piece::Var("repository") => out.push_str(REPOSITORY),
                 Piece::Var("install") => out.push_str(vars.install.ok_or("{install} has no value: the client set no install id")?),
                 Piece::Var("session") => out.push_str(vars.session),
+                Piece::Var("client_version") => out.push_str(vars.client_version.ok_or("{client_version} has no value: the provider sets no client_version")?),
                 Piece::Var(_) => out.push_str(&uuid::Uuid::new_v4().to_string()),
             }
             Ok(())
@@ -441,11 +444,25 @@ pub struct SignIn {
     pub resource: Option<String>,
     /// When set, the id token's issuer, audience and nonce are checked.
     pub issuer: Option<String>,
+    /// Where the browser returns; `{port}` is the callback listener's port.
+    pub redirect_uri: Option<String>,
+    #[serde(default)]
+    pub token_request: TokenRequest,
+    /// Shown when adding a provider that uses this sign-in.
+    pub warning: Option<String>,
     #[serde(default)]
     pub authorize_params: BTreeMap<String, Template>,
     /// Sent only when no client was registered yet.
     #[serde(default)]
     pub registration_params: BTreeMap<String, Template>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TokenRequest {
+    #[default]
+    Form,
+    Json,
 }
 
 struct Presets {
@@ -494,6 +511,13 @@ pub fn sign_in(name: &str) -> Option<&'static SignIn> {
     presets().sign_ins.get(name)
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientVersion {
+    pub url: String,
+    pub pointer: Pointer,
+}
+
 /// A `[providers.<name>]` entry: a preset, or every field set by hand. Its secret is shared by
 /// every profile bound to it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -507,6 +531,12 @@ pub struct Provider {
     /// The sign-in preset of an `oauth` provider.
     pub sign_in: Option<String>,
     pub headers: BTreeMap<String, Template>,
+    /// Replaces yeda's own user agent.
+    pub user_agent: Option<Template>,
+    /// What `{client_version}` stands for: the string at `pointer` in the JSON at `url`.
+    pub client_version: Option<ClientVersion>,
+    /// The first system prompt block, before yeda's own.
+    pub system_prefix: Option<String>,
     pub fields: Fields,
     pub defaults: Options,
     /// Distinguishes this provider's environment variable from others on the same server.
@@ -523,6 +553,9 @@ struct ProviderToml {
     sign_in: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, Template>,
+    user_agent: Option<Template>,
+    client_version: Option<ClientVersion>,
+    system_prefix: Option<String>,
     #[serde(default)]
     fields: Fields,
     #[serde(default)]
@@ -539,6 +572,9 @@ impl ProviderToml {
             auth: self.auth.context("set auth: api-key, none or oauth")?,
             sign_in: self.sign_in,
             headers: self.headers,
+            user_agent: self.user_agent,
+            client_version: self.client_version,
+            system_prefix: self.system_prefix,
             fields: self.fields,
             defaults: self.defaults,
             alias: self.alias,
@@ -553,7 +589,8 @@ impl TryFrom<ProviderToml> for Provider {
         let Some(name) = t.preset.clone() else {
             return t.custom().map_err(|e| format!("{e:#}"));
         };
-        let customized = t.protocol.is_some() || t.base_url.is_some() || t.auth.is_some() || t.sign_in.is_some() || !t.headers.is_empty() || t.fields != Fields::default() || t.defaults != Options::default();
+        let customized = t.protocol.is_some() || t.base_url.is_some() || t.auth.is_some() || t.sign_in.is_some() || !t.headers.is_empty()
+            || t.user_agent.is_some() || t.client_version.is_some() || t.system_prefix.is_some() || t.fields != Fields::default() || t.defaults != Options::default();
         if customized {
             return Err(format!("preset \"{name}\" takes only alias; to change it, copy its entry from :help providers into a provider of your own"));
         }
@@ -593,6 +630,9 @@ impl Provider {
     pub fn check(&self) -> Result<()> {
         if !self.base_url.starts_with("https://") {
             bail!("{}: the base URL starts with https://", self.base_url);
+        }
+        if let Some(version) = &self.client_version {
+            crate::require_https(&version.url).context("client_version.url")?;
         }
         match (self.auth, &self.sign_in) {
             (Auth::Oauth, None) => bail!("auth = \"oauth\" needs sign_in = \"<preset>\""),
@@ -689,9 +729,14 @@ impl Bound {
     }
 
     /// The provider's headers, rendered for one request.
-    pub fn headers(&self, install: Option<&str>) -> Result<Vec<(String, String)>> {
-        let vars = Vars { install, session: &self.session };
+    pub fn headers(&self, install: Option<&str>, client_version: Option<&str>) -> Result<Vec<(String, String)>> {
+        let vars = Vars { install, session: &self.session, client_version };
         self.settings.headers.iter().map(|(k, t)| Ok((k.clone(), t.render(&vars).with_context(|| format!("headers.{k}"))?))).collect()
+    }
+
+    pub fn user_agent(&self, install: Option<&str>, client_version: Option<&str>) -> Result<Option<String>> {
+        let vars = Vars { install, session: &self.session, client_version };
+        self.settings.user_agent.as_ref().map(|t| t.render(&vars).context("user_agent")).transpose()
     }
 }
 
@@ -717,7 +762,7 @@ impl OauthCredential {
             let text = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(String::from);
             let access = text("access_token").context("the stored sign-in has no access_token; sign in again")?;
             Ok(OauthCredential {
-                expires_at: jwt_expires_at(&access),
+                expires_at: v["expires_at"].as_i64().or_else(|| jwt_expires_at(&access)),
                 access_token: access,
                 refresh_token: text("refresh_token"),
                 client_id: text("client_id"),
@@ -741,24 +786,27 @@ impl OauthCredential {
             "client_id": self.client_id,
             "id_token": self.id_token,
             "scope": self.scope,
+            "expires_at": self.expires_at,
         })
         .to_string()
     }
 
     /// The credential after a refresh, keeping its client; a refresh that rotates no refresh
     /// token keeps the old one.
-    pub fn refreshed(&self, access_token: &str, refresh_token: Option<&str>) -> OauthCredential {
+    pub fn refreshed(&self, access_token: &str, refresh_token: Option<&str>, expires_at: Option<i64>) -> OauthCredential {
         OauthCredential {
             access_token: access_token.into(),
             refresh_token: refresh_token.map(String::from).or_else(|| self.refresh_token.clone()),
-            expires_at: jwt_expires_at(access_token),
-            ..self.clone()
+            client_id: self.client_id.clone(),
+            id_token: self.id_token.clone(),
+            scope: self.scope.clone(),
+            expires_at: expires_at.or_else(|| jwt_expires_at(access_token)),
         }
     }
 
     /// True when the access token runs out within `margin` seconds and a refresh token exists.
     pub fn needs_refresh(&self, margin: i64, now: i64) -> bool {
-        self.refresh_token.is_some() && self.expires_at.is_some_and(|e| e - now < margin)
+        self.refresh_token.is_some() && self.expires_at.is_some_and(|e| e.saturating_sub(now) < margin)
     }
 }
 
@@ -787,7 +835,7 @@ mod tests {
             p.check().unwrap_or_else(|e| panic!("{name}: {e:#}"));
             assert_eq!(p.preset.as_deref(), Some(name));
         }
-        assert_eq!(preset_names().collect::<Vec<_>>(), ["anthropic", "codex", "opencode-go", "openrouter"]);
+        assert_eq!(preset_names().collect::<Vec<_>>(), ["anthropic", "claude", "codex", "opencode-go", "openrouter"]);
     }
 
     #[test]
@@ -821,6 +869,9 @@ mod tests {
         assert!(provider("protocol = \"openai\"\nbase_url = \"https://x.test\"\nauth = \"api-key\"\n").is_err());
         let oauth = provider("protocol = \"responses\"\nbase_url = \"https://x.test\"\nauth = \"oauth\"\n").unwrap();
         assert!(oauth.check().unwrap_err().to_string().contains("sign_in"));
+        let insecure_version = provider("protocol = \"messages\"\nbase_url = \"https://x.test\"\nauth = \"api-key\"\nclient_version = { url = \"http://registry.test\", pointer = \"/version\" }\n").unwrap();
+        let err = insecure_version.check().unwrap_err();
+        assert!(format!("{err:#}").contains("client_version.url: http://registry.test"), "{err:#}");
         let custom = |headers: &str| provider(&format!("protocol = \"messages\"\nbase_url = \"https://x.test\"\nauth = \"api-key\"\nheaders = {{ {headers} }}\n"));
         custom("\"X-Client\" = \"{app}/{version}\"").unwrap().check().unwrap();
         for reserved in ["Authorization", "user-agent", "Content-Type", "x-api-key"] {
@@ -834,11 +885,11 @@ mod tests {
     #[test]
     fn templates_render_their_variables_and_braces() {
         let t = Template::try_from("{app}/{version} {{x}} {session}".to_string()).unwrap();
-        let vars = Vars { install: None, session: "s1" };
+        let vars = Vars { install: None, session: "s1", client_version: None };
         assert_eq!(t.render(&vars).unwrap(), format!("yeda/{VERSION} {{x}} s1"));
         let install = Template::try_from("urn:uuid:{install}".to_string()).unwrap();
         assert!(install.render(&vars).is_err());
-        assert_eq!(install.render(&Vars { install: Some("i"), session: "" }).unwrap(), "urn:uuid:i");
+        assert_eq!(install.render(&Vars { install: Some("i"), session: "", client_version: None }).unwrap(), "urn:uuid:i");
         let request = Template::try_from("{request}".to_string()).unwrap();
         assert_ne!(request.render(&vars).unwrap(), request.render(&vars).unwrap());
         assert!(Template::try_from("{app".to_string()).is_err());
@@ -894,9 +945,9 @@ mod tests {
     fn headers_render_per_bound_profile() {
         let go = preset("opencode-go").unwrap();
         let b = Bound::new("x", &Profile::new("go", "m"), "go", go).unwrap();
-        let h = b.headers(None).unwrap();
+        let h = b.headers(None, None).unwrap();
         assert_eq!(h, [("x-opencode-session".to_string(), b.session.clone())]);
-        assert_eq!(b.headers(None).unwrap(), h, "one session for every request of a command");
+        assert_eq!(b.headers(None, None).unwrap(), h, "one session for every request of a command");
     }
 
     #[test]
@@ -907,11 +958,19 @@ mod tests {
         assert_eq!((cred.expires_at, cred.client_id.as_deref(), cred.id_token.as_deref()), (Some(1_900_000_000), Some("c"), Some("id")));
         assert!(cred.needs_refresh(600, 1_900_000_000 - 100));
         assert!(!cred.needs_refresh(600, 0));
-        let renewed = cred.refreshed("a2", None);
+        let renewed = cred.refreshed("a2", None, None);
         assert_eq!((renewed.access_token.as_str(), renewed.refresh_token.as_deref(), renewed.client_id.as_deref()), ("a2", Some("r"), Some("c")));
         assert_eq!(OauthCredential::parse(&renewed.to_json()).unwrap(), renewed);
         let bare = OauthCredential::parse(" eyJ-a\n eyJ-b ").unwrap();
         assert_eq!((bare.access_token.as_str(), bare.refresh_token.is_none()), ("eyJ-aeyJ-b", true));
         assert!(OauthCredential::parse("{}").is_err());
+    }
+
+    #[test]
+    fn opaque_oauth_tokens_keep_their_expiry() {
+        let cred = OauthCredential::parse("sk-ant-oat01-x").unwrap().refreshed("sk-ant-oat01-y", Some("r"), Some(100));
+        let stored = OauthCredential::parse(&cred.to_json()).unwrap();
+        assert_eq!(stored.expires_at, Some(100));
+        assert!(stored.needs_refresh(300, 0));
     }
 }

@@ -641,6 +641,10 @@ SETUP  ( :setup, :config )
     default = "claude"
     sync = "none"
 
+  Choose the claude preset for a Claude subscription or anthropic for an
+  Anthropic API key. To sign in with claude, leave Key / token empty and press
+  Ctrl-S, then finish signing in through your browser.
+
   :help providers shows every preset as config. A provider of your own sets
   protocol (chat-completions, responses or messages), base_url and auth
   (api-key, or none for a server without a key), and can add headers. A

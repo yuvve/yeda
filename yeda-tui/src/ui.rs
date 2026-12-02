@@ -668,9 +668,14 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
     // A hint too long for one line would be cut off, so it wraps; the popup grows for it.
     let width = main.width.min(76) as usize;
     let chars_per_line = width.saturating_sub(2 + w + 2).max(20);
-    let hint_lines = wrapped(&hint, chars_per_line);
-    for hint in &hint_lines {
+    for hint in wrapped(&hint, chars_per_line) {
         lines.push(Line::raw(format!("{:>w$}  {hint}", "")).dim());
+    }
+    if let Some(warning) = form.warning() {
+        lines.push(Line::raw(""));
+        for line in wrapped(warning, chars_per_line) {
+            lines.push(Line::raw(format!("{:>w$}  {line}", "")).style(Style::new().fg(Color::Yellow)));
+        }
     }
     let link = form.sign_in_url.as_ref().map(|url| (SIGN_IN_INTRO, url)).or(form.code_link.as_ref().map(|(url, _)| (CODE_INTRO, url)));
     if let Some((intro, url)) = link {
@@ -681,6 +686,7 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
         for line in wrapped(url, chars_per_line) {
             lines.push(Line::raw(format!("{:>w$}  {line}", "")));
         }
+        lines.push(Line::raw(""));
     }
     let what = match form.kind {
         crate::setup::Kind::Provider => "LLM › Provider",
@@ -698,10 +704,7 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
         crate::setup::Kind::Searxng => "SearXNG",
         crate::setup::Kind::LlmDefaults => "LLM › Defaults",
     };
-    let mut height = fields.len() as u16 + 3 + hint_lines.len() as u16;
-    if let Some((intro, url)) = link {
-        height += 2 + wrapped(intro, chars_per_line).len() as u16 + wrapped(url, chars_per_line).len() as u16;
-    }
+    let height = lines.len().saturating_add(2).min(u16::MAX as usize) as u16;
     let area = popup(main, 76, height.max(5));
     f.render_widget(Clear, area);
     let footer = if app.edit.is_some() {
