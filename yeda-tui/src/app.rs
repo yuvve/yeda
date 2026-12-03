@@ -72,6 +72,12 @@ pub enum Mode {
     Help(HelpPage),
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum WizardStep {
+    Provider,
+    Profile,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum HelpPage {
     /// The key bindings and commands, from `?` or `:keys`.
@@ -638,6 +644,7 @@ pub struct App {
     pub sort_sel: usize,
     pub form: Option<FilterForm>,
     pub setup: Option<SetupForm>,
+    init_wizard: Option<WizardStep>,
     /// The action `Mode::Confirm` asks about, with its arguments.
     confirming: Option<(String, String)>,
     /// The next `action` call was confirmed already.
@@ -829,6 +836,7 @@ impl App {
             setup_picker: None,
             web_search: None,
             setup_from_web_search: false,
+            init_wizard: None,
             setup_job: None,
             edit: None,
             model_list: Vec::new(),
@@ -2055,8 +2063,56 @@ impl App {
         }
     }
 
+    pub fn start_init_wizard(&mut self) {
+        if !self.lib.llm.is_empty() {
+            self.status = "yeda init: the library has an LLM profile already; :setup llm changes it".into();
+            return;
+        }
+        if let Some(provider) = self.lib.providers.keys().next().cloned() {
+            self.open_init_profile(&provider);
+            return;
+        }
+        self.setup = Some(SetupForm::new(setup::Kind::Provider, "", &self.lib));
+        self.setup_from_web_search = false;
+        self.mode = Mode::Setup;
+        self.init_wizard = Some(WizardStep::Provider);
+        self.status = "yeda init 1/2: name your LLM provider and pick a preset, then Ctrl-S; Esc stops".into();
+    }
+
+    fn open_init_profile(&mut self, provider: &str) {
+        let mut form = SetupForm::new(setup::Kind::Llm, "", &self.lib);
+        form.values[0] = provider.into();
+        form.values[1] = provider.into();
+        form.sel = 2;
+        self.setup = Some(form);
+        self.mode = Mode::Setup;
+        self.init_wizard = Some(WizardStep::Profile);
+        self.status = "yeda init 2/2: pick a model (Enter lists them), then Ctrl-S; Esc stops".into();
+    }
+
+    fn finish_init_wizard(&mut self, profile: &str) {
+        if self.lib.llm_defaults.default.is_some() {
+            self.status = format!("yeda init done: LLM profile '{profile}' saved");
+            return;
+        }
+        let result = self.lib.update_config(|t| {
+            config_section(t, "llm_defaults")?.insert("default".into(), profile.into());
+            Ok(())
+        });
+        let status = if self.apply(result.map(|effect| vec![effect])) {
+            format!("yeda init done: LLM profile '{profile}' serves every LLM feature and writes :sync's commit messages")
+        } else {
+            std::mem::take(&mut self.status)
+        };
+        self.reload();
+        self.status = status;
+    }
+
     /// Closes the `:setup` form, back to the `:setup` list or the web search popup it came from.
     fn close_setup(&mut self) {
+        if self.init_wizard.take().is_some() {
+            self.status = "yeda init stopped; :setup llm finishes the LLM setup".into();
+        }
         self.edit = None;
         self.reset_models();
         self.store_tasks.retain(|t| !t.setup);
@@ -2702,8 +2758,9 @@ impl App {
     fn save_setup(&mut self, section: toml::Table, stored: &str) {
         let Some(form) = &self.setup else { return };
         let name = form.name().to_string();
+        let kind = form.kind;
         // The keys a form leaves out when their field is empty.
-        let path: Vec<&str> = match form.kind {
+        let path: Vec<&str> = match kind {
             setup::Kind::Provider => vec!["providers", &name],
             setup::Kind::Llm => vec!["llm", &name],
             setup::Kind::Table => vec!["tables", &name],
@@ -2712,11 +2769,11 @@ impl App {
             _ => vec!["locations", &name],
         };
         let omitted_when_empty = form.rewritten();
-        let renamed_from = form.origin.as_ref().map(|(old, _)| old.clone()).filter(|old| form.kind == setup::Kind::Provider && *old != name);
+        let renamed_from = form.origin.as_ref().map(|(old, _)| old.clone()).filter(|old| kind == setup::Kind::Provider && *old != name);
         let retired = form
             .origin
             .as_ref()
-            .filter(|_| form.kind == setup::Kind::Provider)
+            .filter(|_| kind == setup::Kind::Provider)
             .and_then(|(old, url)| Some((yeda_secrets::provider_account(old, url), yeda_secrets::provider_account(&name, section.get("base_url")?.as_str()?))))
             .filter(|(old, new)| old != new)
             .map(|(old, _)| old);
@@ -2738,14 +2795,25 @@ impl App {
             table.extend(section);
             Ok(())
         });
-        let saved = result.is_ok();
-        self.after_config_change(result);
+        let saved = self.apply(result.map(|effect| vec![effect]));
+        let status = if saved {
+            format!("saved [{}] to yeda.toml{stored}", path.join("."))
+        } else {
+            std::mem::take(&mut self.status)
+        };
+        self.reload();
         if let Some(old) = retired.filter(|_| saved) {
             self.secrets.remove(&old);
             self.with_store(move || drop(yeda_secrets::delete(&old)), |_, ()| {});
         }
+        let step = self.init_wizard.take();
         self.close_setup();
-        self.status = format!("saved [{}] to yeda.toml{stored}", path.join("."));
+        self.status = status;
+        match step.filter(|_| saved) {
+            Some(WizardStep::Provider) if kind == setup::Kind::Provider => self.open_init_profile(&name),
+            Some(WizardStep::Profile) if kind == setup::Kind::Llm => self.finish_init_wizard(&name),
+            _ => {}
+        }
     }
 
     fn open_filter_field(&mut self, at_start: bool) {
@@ -5720,6 +5788,45 @@ pub(crate) mod tests {
     fn plain_app() -> super::App {
         let lib = yeda_core::library::Library::parse(None, None, [("a".to_string(), "title = \"A\"\n".to_string())], None).unwrap();
         super::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap())
+    }
+
+    #[test]
+    fn init_wizard_goes_from_provider_to_profile_and_sets_the_default() {
+        use super::{App, Keymap, Mode, Picker, setup};
+
+        let dir = std::env::temp_dir().join(format!("yeda-init-wizard-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("yeda.toml"), "").unwrap();
+        let new_app = || App::new(dir.clone(), crate::load_library(&dir).unwrap(), Picker::halfblocks(), Keymap::load(None).unwrap());
+
+        let mut stopped = new_app();
+        stopped.start_init_wizard();
+        stopped.on_key(KeyCode::Esc.into());
+        assert!(stopped.mode == Mode::Normal);
+        assert!(stopped.init_wizard.is_none());
+        assert!(stopped.status.contains("yeda init stopped"));
+
+        let mut app = new_app();
+        app.start_init_wizard();
+        assert!(app.mode == Mode::Setup);
+        let form = app.setup.as_mut().unwrap();
+        assert!(form.kind == setup::Kind::Provider);
+        form.values = ["lan", "custom", "chat-completions", "https://llm.example/v1", "none", "", ""].map(String::from).to_vec();
+        let (section, _) = form.section().unwrap();
+        app.save_setup(section, "");
+
+        let form = app.setup.as_mut().unwrap();
+        assert!(form.kind == setup::Kind::Llm);
+        assert_eq!(form.values[1], "lan");
+        assert_eq!(form.sel, 2);
+        form.values[2] = "m".into();
+        let (section, _) = form.section().unwrap();
+        app.save_setup(section, "");
+        assert_eq!(app.lib.llm_defaults.default.as_deref(), Some("lan"));
+        assert!(app.mode == Mode::Normal);
+        assert!(app.init_wizard.is_none());
+        assert!(app.status.starts_with("yeda init done"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     pub(crate) fn graph_seed(id: &str, title: &str, cited_by: u64) -> yeda_core::graph::Node {

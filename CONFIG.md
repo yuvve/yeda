@@ -4,7 +4,9 @@
 
 `yeda <library dir>` opens a specific library. Without one, yeda opens the current folder if it is a library, else the default library.
 
-`yeda import` takes Zotero's items, annotations, notes, tag colours and saved searches, and copies every PDF to the chosen place. Zotero can stay open; it is only read.
+`yeda init` creates a library. In **Start**, choose an empty library or **import from Zotero**. Import brings over items, annotations, notes, tag colours and saved searches, and copies PDFs to the chosen place. Zotero can stay open; it is only read.
+
+The wizard initializes git, pushes to **Git remote** if set, and writes `.stignore` if **Syncthing** is set to yes. It then opens the library and guides you through setting up an LLM provider and default profile. Press Esc to skip LLM setup and use `:setup llm` later.
 
 ## The library
 

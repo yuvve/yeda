@@ -40,20 +40,18 @@ use yeda_core::library::{self, Library};
 use yeda_core::{tables, zotero};
 
 const USAGE: &str = "usage: yeda [library dir]
-       yeda import   (a form that moves a Zotero library, PDFs included, to a new yeda library)
-       yeda init     (the same form for a new, empty library)
+       yeda init     (a form that creates a library or moves a Zotero library, PDFs included, into a new one; then sets up an LLM)
        yeda read <file.pdf> [--annotations <dir>] [--page N]
        yeda import-zotero <zotero data dir> [library dir] [--pdfs-to <location>]
        yeda import-table <table name> <file.csv> [library dir]
        yeda copy-pdfs <from location> <to location> [library dir]";
 
-/// `yeda import` and `yeda init`: asks in a form, then (importing) imports from Zotero, adds the
-/// PDF location, copies every imported PDF there, and makes the library the default if asked.
-fn wizard(import: bool) -> Result<()> {
+/// `yeda init`: asks in a form, creates or imports the library, makes it a git repository, then opens it to set up an LLM.
+fn init() -> Result<()> {
     let config = ensure_config()?;
     let mut term = ratatui::init();
     execute!(std::io::stdout(), event::EnableBracketedPaste)?;
-    let answers = wizard::run(&mut term, import, "~/yeda");
+    let answers = wizard::run(&mut term, "~/yeda");
     let _ = execute!(std::io::stdout(), event::DisableBracketedPaste);
     ratatui::restore();
     let Some(a) = answers? else { return Ok(()) };
@@ -64,8 +62,10 @@ fn wizard(import: bool) -> Result<()> {
         yeda_fs::write_atomic(&dir.join(library::CONFIG), b"")?;
     }
     sync::write_new(&dir.join(".gitignore"), sync::GITIGNORE)?;
-    sync::write_new(&dir.join(".stignore"), sync::STIGNORE)?;
-    if import {
+    if a.stignore {
+        sync::write_new(&dir.join(".stignore"), sync::STIGNORE)?;
+    }
+    if a.import {
         println!("{}", import_zotero(&a.zotero, dir)?);
     }
     if a.dest != wizard::Dest::Nowhere {
@@ -78,7 +78,9 @@ fn wizard(import: bool) -> Result<()> {
             }
             (None, _) => {
                 fs::create_dir_all(&a.folder)?;
-                sync::write_new(&a.folder.join(".stignore"), "*.tmp\n")?;
+                if a.stignore {
+                    sync::write_new(&a.folder.join(".stignore"), "*.tmp\n")?;
+                }
                 library::local_location(&a.folder.to_string_lossy())
             }
         };
@@ -99,11 +101,25 @@ fn wizard(import: bool) -> Result<()> {
             copy_pdfs(&from, &a.name, dir)?;
         }
     }
+    git_init(dir, a.git_remote.as_deref());
     if a.make_default {
         set_default_library(config.as_deref(), dir)?;
+    } else {
+        println!("open it later with: yeda {}", dir.display());
     }
-    println!("done; open it with: yeda{}", if a.make_default { String::new() } else { format!(" {}", dir.display()) });
-    Ok(())
+    open_tui(a.library, config.as_deref(), true)
+}
+
+/// Prints Git failures because the library is usable without Git.
+fn git_init(dir: &Path, remote: Option<&str>) {
+    match sync::own_repository(dir) {
+        Ok(true) => println!("{} is a git repository already; left as it is", dir.display()),
+        Ok(false) => match sync::init(dir, remote, &|line| eprintln!("{line}")) {
+            Ok(msg) => println!("{msg}"),
+            Err(e) => eprintln!("{e:#}"),
+        },
+        Err(e) => eprintln!("{e:#}"),
+    }
 }
 
 /// `~/.config/yeda/config.toml`, written from the template when it doesn't exist.
@@ -240,8 +256,8 @@ fn main() -> Result<()> {
     if let Some(result) = cli::run(&args) {
         return result;
     }
-    if let Some(command @ ("import" | "init")) = args.first().map(String::as_str) {
-        return wizard(command == "import");
+    if args.first().map(String::as_str) == Some("init") {
+        return init();
     }
     if args.first().map(String::as_str) == Some("import-zotero") {
         let mut args = args.clone();
@@ -273,15 +289,21 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let config = ensure_config()?;
-    let dir = library_dir(args.first())?;
+    open_tui(library_dir(args.first())?, config.as_deref(), false)
+}
+
+fn open_tui(dir: PathBuf, config: Option<&Path>, init_wizard: bool) -> Result<()> {
     let dir = dir.canonicalize().unwrap_or(dir);
     let lib = load_library(&dir)?;
-    let user = config.as_deref().map(yeda_fs::read_optional).transpose()?.flatten();
+    let user = config.map(yeda_fs::read_optional).transpose()?.flatten();
     let keymap = keys::Keymap::load(user.as_deref())?;
     let mut term = ratatui::init();
     execute!(std::io::stdout(), event::EnableBracketedPaste, event::EnableMouseCapture)?;
     let picker = detect_picker();
     let mut app = App::new(dir, lib, picker, keymap);
+    if init_wizard {
+        app.start_init_wizard();
+    }
     let res = run(&mut term, &mut app);
     let _ = execute!(std::io::stdout(), event::DisableBracketedPaste, event::DisableMouseCapture);
     ratatui::restore();

@@ -26,8 +26,9 @@ const IMPORT_DESTS: [(Dest, &str); 4] =
     [(Dest::Folder, "copy to a folder"), (Dest::Webdav, "upload to WebDAV"), (Dest::Dropbox, "upload to Dropbox"), (Dest::Nowhere, "leave in Zotero's storage")];
 const INIT_DESTS: [(Dest, &str); 4] = [(Dest::Folder, "a folder"), (Dest::Webdav, "a WebDAV folder"), (Dest::Dropbox, "a Dropbox folder"), (Dest::Nowhere, "none yet")];
 
-/// What `yeda import` or `yeda init` was told.
+/// What `yeda init` was told.
 pub struct Answers {
+    pub import: bool,
     pub zotero: PathBuf,
     pub library: PathBuf,
     pub dest: Dest,
@@ -36,11 +37,14 @@ pub struct Answers {
     pub dav: Option<(Dav, String)>,
     /// The `[locations]` name the PDFs go under.
     pub name: String,
+    pub git_remote: Option<String>,
+    pub stignore: bool,
     pub make_default: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum F {
+    Start,
     Zotero,
     Library,
     Dest,
@@ -49,10 +53,13 @@ enum F {
     User,
     Password,
     Name,
+    Git,
+    Syncthing,
     Default,
 }
 
-const FIELDS: [(F, &str, &str); 9] = [
+const FIELDS: [(F, &str, &str); 12] = [
+    (F::Start, "Start", "import a Zotero library, or start an empty one"),
     (F::Zotero, "Zotero", "Zotero's data folder, the one holding zotero.sqlite; Zotero is only read"),
     (F::Library, "Library", "the new library's folder: created if missing; an existing yeda library gets what it lacks"),
     (F::Dest, "PDFs", "Missing local files come from Zotero's WebDAV; linked files are copied too"),
@@ -61,14 +68,21 @@ const FIELDS: [(F, &str, &str); 9] = [
     (F::User, "User", ""),
     (F::Password, "Password", "kept in the secret store"),
     (F::Name, "Location", "the name references use for where their PDF is"),
+    (F::Git, "Git remote", "the library is a git repository; with a URL (git@github.com:you/papers.git) it is pushed there, for :sync; empty keeps it on this device"),
+    (F::Syncthing, "Syncthing", "write .stignore so Syncthing leaves .git and temporary files alone; say yes if Syncthing syncs the library folder"),
     (F::Default, "Default", "open this library when yeda is given no folder (library = in config.toml)"),
 ];
 
+fn picked(f: F) -> bool {
+    matches!(f, F::Start | F::Dest | F::Syncthing | F::Default)
+}
+
 struct Form {
-    /// `yeda import`: from Zotero; else `yeda init`.
+    /// The Start field says import from Zotero.
     import: bool,
     values: Vec<String>,
     dest: usize,
+    stignore: bool,
     make_default: bool,
     sel: usize,
     error: String,
@@ -78,14 +92,13 @@ struct Form {
 }
 
 impl Form {
-    fn new(import: bool, library: &str) -> Self {
+    fn new(library: &str) -> Self {
         let mut values = vec![String::new(); FIELDS.len()];
         values[F::Zotero as usize] = "~/Zotero".into();
         values[F::Library as usize] = library.into();
         values[F::Folder as usize] = default_folder(Dest::Folder).into();
         values[F::Name as usize] = default_name(Dest::Folder).into();
-        let sel = if import { F::Zotero } else { F::Library } as usize;
-        Self { import, values, dest: 0, make_default: true, sel, error: String::new(), edit: None, pending_d: false, searcher: Searcher::new() }
+        Self { import: false, values, dest: 0, stignore: true, make_default: true, sel: F::Start as usize, error: String::new(), edit: None, pending_d: false, searcher: Searcher::new() }
     }
 
     fn get(&self, f: F) -> &str {
@@ -141,15 +154,21 @@ impl Form {
 
     fn open_field(&mut self, at_start: bool) {
         self.edit = Some(match FIELDS[self.sel].0 {
+            F::Start => {
+                let options = [("a new, empty library", "init"), ("import from Zotero", "import")]
+                    .into_iter().map(|(label, value)| Opt { label: label.into(), value: value.into() }).collect();
+                Edit::new(if self.import { "import" } else { "init" }, Kind::Pick, options, at_start)
+            }
             F::Dest => {
                 let options = self.dests().iter().enumerate().map(|(i, (_, label))| Opt {
                     label: (*label).into(), value: i.to_string(),
                 }).collect();
                 Edit::new(&self.dest.to_string(), Kind::Pick, options, at_start)
             }
-            F::Default => {
+            f @ (F::Syncthing | F::Default) => {
+                let yes = if f == F::Syncthing { self.stignore } else { self.make_default };
                 let options = ["yes", "no"].into_iter().map(|s| Opt { label: s.into(), value: s.into() }).collect();
-                Edit::new(if self.make_default { "yes" } else { "no" }, Kind::Pick, options, at_start)
+                Edit::new(if yes { "yes" } else { "no" }, Kind::Pick, options, at_start)
             }
             f => {
                 let edit = Edit::new(&self.values[self.sel], Kind::Text, Vec::new(), at_start);
@@ -169,7 +188,9 @@ impl Form {
             match done {
                 Done::Commit(value) | Done::Save(value) => {
                     match FIELDS[self.sel].0 {
+                        F::Start => self.import = value == "import",
                         F::Dest => self.set_dest(value.parse().expect("destination option has an index")),
+                        F::Syncthing => self.stignore = value == "yes",
                         F::Default => self.make_default = value == "yes",
                         _ => self.values[self.sel] = value,
                     }
@@ -186,7 +207,7 @@ impl Form {
             Nav::Close => return Outcome::Close,
             Nav::Save => return Outcome::Save,
             Nav::Open { at_start } => self.open_field(at_start),
-            Nav::Delete if !matches!(FIELDS[self.sel].0, F::Dest | F::Default) => self.values[self.sel].clear(),
+            Nav::Delete if !picked(FIELDS[self.sel].0) => self.values[self.sel].clear(),
             Nav::Down | Nav::Up | Nav::HalfDown | Nav::HalfUp | Nav::First | Nav::Last => self.step(&nav, page),
             _ => {}
         }
@@ -195,7 +216,7 @@ impl Form {
 
     fn paste(&mut self, text: &str) {
         self.pending_d = false;
-        if matches!(FIELDS[self.sel].0, F::Dest | F::Default) { return; }
+        if picked(FIELDS[self.sel].0) { return; }
         if self.edit.is_none() { self.open_field(false); }
         if let Some(edit) = &mut self.edit {
             for c in text.trim_end().replace("\r\n", "\n").chars() {
@@ -239,7 +260,11 @@ impl Form {
             }
             _ => None,
         };
-        Ok(Answers { zotero, library, dest, folder, dav, name, make_default: self.make_default })
+        Ok(Answers {
+            import: self.import, zotero, library, dest, folder, dav, name,
+            git_remote: Some(self.get(F::Git).to_string()).filter(|s| !s.is_empty()),
+            stignore: self.stignore, make_default: self.make_default,
+        })
     }
 }
 
@@ -269,9 +294,9 @@ pub fn expand(path: &str) -> PathBuf {
     }
 }
 
-/// Asks for everything `yeda import` (or with `import` off, `yeda init`) needs; `None` when quit with Esc.
-pub fn run(term: &mut DefaultTerminal, import: bool, library: &str) -> Result<Option<Answers>> {
-    let mut form = Form::new(import, library);
+/// Asks for everything `yeda init` needs; `None` when quit with Esc.
+pub fn run(term: &mut DefaultTerminal, library: &str) -> Result<Option<Answers>> {
+    let mut form = Form::new(library);
     loop {
         let page = term.draw(|f| draw(f, &form))?.area.height.saturating_sub(2) as usize;
         match event::read()? {
@@ -307,13 +332,15 @@ fn draw(f: &mut ratatui::Frame, form: &Form) {
             spans.extend(editing_spans(edit, field == F::Password, value_width));
         } else {
             let value = match field {
+                F::Start => if form.import { "import from Zotero" } else { "a new, empty library" }.into(),
                 F::Dest => form.dests()[form.dest].1.into(),
+                F::Syncthing => if form.stignore { "yes" } else { "no" }.into(),
                 F::Default => if form.make_default { "yes" } else { "no" }.into(),
                 F::Password => "•".repeat(form.values[i].chars().count()),
                 _ => form.values[i].clone(),
             };
             spans.push(Span::raw(cut(&value, value_width.saturating_sub(2))));
-            if matches!(field, F::Dest | F::Default) { spans.push(Span::raw(" ▾").dim()); }
+            if picked(field) { spans.push(Span::raw(" ▾").dim()); }
         }
         let line = Line::from(spans);
         lines.push(if i == form.sel && edit.is_none() { line.reversed() } else { line });
@@ -329,7 +356,7 @@ fn draw(f: &mut ratatui::Frame, form: &Form) {
     let [area] = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center).areas(f.area());
     let [area] = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center).areas(area);
     f.render_widget(Clear, area);
-    let title = if form.import { " Import from Zotero · Enter edit · Ctrl-S start · Esc quit " } else { " New library · Enter edit · Ctrl-S create · Esc quit " };
+    let title = " Set up yeda · Enter edit · Ctrl-S next · Esc quit ";
     f.render_widget(Paragraph::new(lines).block(Block::bordered().title(title).border_style(Color::Cyan)), area);
     if let (Some(row), Some(edit)) = (edit_row, &form.edit) {
         let y = area.y.saturating_add(1 + row as u16);
@@ -347,12 +374,33 @@ mod tests {
 
     fn form() -> Form {
         let library = std::env::temp_dir().join(format!("yeda-wizard-{}", std::process::id()));
-        Form::new(false, &library.to_string_lossy())
+        Form::new(&library.to_string_lossy())
+    }
+
+    #[test]
+    fn start_picks_init_or_import() {
+        let mut f = form();
+        assert_eq!(f.sel, F::Start as usize);
+        assert!(!f.visible().contains(&(F::Zotero as usize)));
+        for key in [KeyCode::Enter, KeyCode::Down, KeyCode::Enter] {
+            f.key(key.into(), 10);
+        }
+        assert!(f.import);
+        assert!(f.visible().contains(&(F::Zotero as usize)));
+        assert_eq!(f.dests()[f.dest].1, "copy to a folder");
+
+        f.import = false;
+        f.values[F::Git as usize] = "git@example.com:me/p.git".into();
+        f.stignore = false;
+        let answers = f.answers().unwrap();
+        assert_eq!(answers.git_remote.as_deref(), Some("git@example.com:me/p.git"));
+        assert!(!answers.stignore);
     }
 
     #[test]
     fn choosing_dropbox_takes_the_paths_back_to_its_app_folder() {
         let mut f = form();
+        f.key(KeyCode::Down.into(), 10);
         f.key(KeyCode::Down.into(), 10);
         let next_dest = |f: &mut Form| {
             for key in [KeyCode::Enter, KeyCode::Down, KeyCode::Enter] {

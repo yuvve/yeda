@@ -55,7 +55,7 @@ const NO_CREDENTIALS: &str = "if it needs a password, set up a credential helper
 
 /// Whether the library folder is the top of a repository; one inside another repository
 /// (dotfiles in the home folder, say) is not.
-fn own_repository(dir: &Path) -> Result<bool> {
+pub fn own_repository(dir: &Path) -> Result<bool> {
     let out = output(dir, &["rev-parse", "--show-toplevel"])?;
     let root = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
     Ok(out.status.success() && root.canonicalize()? == dir.canonicalize()?)
