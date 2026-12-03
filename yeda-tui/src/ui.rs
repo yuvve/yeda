@@ -1321,7 +1321,11 @@ pub(crate) fn draw_options(f: &mut Frame, edit: &field::Edit, row: Rect, limit: 
     };
     let area = Rect::new(row.x, y, row.width, height).intersection(limit);
     if area.height < 3 || area.width < 3 { return; }
-    let title = edit.note.as_deref().unwrap_or(" Tab completes · Enter use · Esc cancel ");
+    let title = edit.note.as_deref().unwrap_or(if edit.kind == field::Kind::Folder {
+        " Tab opens folder · Enter uses path · Esc cancels "
+    } else {
+        " Tab completes · Enter use · Esc cancel "
+    });
     let inner = area.width.saturating_sub(2) as usize;
     let items = (0..edit.shown.len()).map(|i| ListItem::new(Line::from(hit_spans(&cut(edit.label(i), inner), edit.hits(i), Style::new()))));
     let mut state = ListState::default().with_selected(edit.sel);

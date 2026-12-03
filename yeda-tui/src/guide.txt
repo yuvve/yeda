@@ -239,11 +239,14 @@ THE COMMAND LINE  ( : )
   for them. Further Tabs cycle, Shift-Tab goes back. The table search
   completes words from the cells and the table filter values of its column;
   the tag-color prompt completes color names; :discover's description
-  completes tags and collections; path fields (Path in :setup storage, the
-  folders in the init and import wizards) complete folders. Boxes for
-  names, URLs, users, numbers, ids and secrets have nothing to complete.
+  completes tags and collections. Boxes for names, URLs, users, numbers,
+  ids and secrets have nothing to complete.
   Esc drops the edit;
   Ctrl-S keeps it and saves the form. Esc in browsing closes without saving.
+
+  Local path fields in yeda init and :setup storage show a folder dropdown.
+  Up/Down highlight a folder; Tab opens it and ../ goes up. Enter uses
+  the highlighted folder or keeps the typed path, even if it is new.
 
   Text too long for a box scrolls sideways, with ‹ and › marking what is
   hidden; descriptions in :discover, :found and :setup web-search wrap. In

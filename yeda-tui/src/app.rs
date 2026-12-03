@@ -1525,6 +1525,11 @@ impl App {
             }
             _ => return,
         }
+        if let Some(edit) = self.edit.as_mut().filter(|edit| edit.kind == field::Kind::Folder) {
+            self.status.clear();
+            edit.paste(text, &mut self.searcher);
+            return;
+        }
         // Lines separate identifiers in a pasted list; elsewhere a newline would only end the prompt.
         // Terminals differ in sending line breaks as \r, \n or both.
         for c in text.replace("\r\n", "\n").replace('\r', "\n").trim_end().chars() {
@@ -1915,11 +1920,11 @@ impl App {
                 Edit::new(&form.values[i], kind, options, at_start)
             }
             None => {
-                let edit = Edit::new(&form.values[i], field::Kind::Text, Vec::new(), at_start);
+                let text = || Edit::new(&form.values[i], field::Kind::Text, Vec::new(), at_start);
                 match form.fields()[i].0.as_str() {
-                    "Path" => edit.completing(Words::Path),
-                    "Query" => edit.completing(Words::search(&self.lib)),
-                    _ => edit,
+                    "Path" => Edit::folder(&form.values[i], at_start),
+                    "Query" => text().completing(Words::search(&self.lib)),
+                    _ => text(),
                 }
             }
         };

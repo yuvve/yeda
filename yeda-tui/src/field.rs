@@ -1,6 +1,7 @@
 use crate::app::edit_line;
 use crate::complete::{self, Completion, Words};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::{fs, io, path::Path};
 use yeda_core::search::Searcher;
 
 /// Half the options `draw_options` shows at once.
@@ -13,7 +14,7 @@ pub struct Opt {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Kind { Text, Free, Pick, Segments }
+pub enum Kind { Text, Free, Pick, Segments, Folder }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Done { Stay, Commit(String), Cancel, Save(String) }
@@ -40,6 +41,12 @@ impl Edit {
             buf: value.to_owned(), back: if at_start { value.chars().count() } else { 0 },
             kind, base, shown, sel, typed: false, note: None, words: None, cycle: None,
         }
+    }
+
+    pub fn folder(value: &str, at_start: bool) -> Self {
+        let mut edit = Self::new(value, Kind::Folder, Vec::new(), at_start);
+        edit.refresh_folders(true);
+        edit
     }
 
     /// Tab completes the text from `words`, for boxes whose options are not a list of values.
@@ -88,6 +95,38 @@ impl Edit {
         self.shown.extend(ranked.into_iter().map(|(i, hits, _)| (i, hits)));
     }
 
+    fn refresh_folders(&mut self, browse: bool) {
+        self.base = folder_options(&self.buf, browse);
+        self.shown.clear();
+        self.shown.extend((0..self.base.len()).map(|i| (i, Vec::new())));
+        self.sel = None;
+    }
+
+    fn edited(&mut self, s: &mut Searcher) {
+        self.typed = true;
+        if self.kind == Kind::Folder {
+            self.refresh_folders(false);
+        } else {
+            self.refresh(s);
+            self.sel = self.first();
+        }
+    }
+
+    pub fn paste(&mut self, text: &str, s: &mut Searcher) {
+        let text = text.trim_end();
+        if text.is_empty() { return; }
+        let at = if self.back == 0 { self.buf.len() } else {
+            self.buf.char_indices().rev().nth(self.back - 1).map_or(0, |(at, _)| at)
+        };
+        if text.contains(['\r', '\n']) {
+            self.buf.insert_str(at, &text.replace("\r\n", "\n").replace(['\r', '\n'], " "));
+        } else {
+            self.buf.insert_str(at, text);
+        }
+        self.cycle = None;
+        self.edited(s);
+    }
+
     fn option(&self, first: bool) -> Option<String> {
         let shown = self.sel.or(if first { Some(0) } else { None })?;
         let value = &self.base[self.shown.get(shown)?.0].value;
@@ -123,6 +162,13 @@ impl Edit {
             (KeyCode::PageUp, _) | (KeyCode::Char('u'), true) if len > 0 => {
                 self.sel = Some(self.sel.unwrap_or(0).saturating_sub(HALF_PAGE));
             }
+            (KeyCode::Tab, false) if self.kind == Kind::Folder => {
+                if let Some(value) = self.option(true) {
+                    self.buf = value;
+                    self.back = 0;
+                    self.refresh_folders(false);
+                }
+            }
             (KeyCode::Tab | KeyCode::BackTab, _) if self.words.is_some() => {
                 let words = self.words.as_ref().unwrap();
                 if let Some(line) = complete::tab(&mut self.cycle, k.code == KeyCode::BackTab, || Completion::of(words, &self.buf)) {
@@ -152,15 +198,76 @@ impl Edit {
                 || ctrl && matches!(code, KeyCode::Char('u' | 'w' | 'h')) =>
             {
                 if edit_line(&mut self.buf, &mut self.back, code, ctrl) {
-                    self.typed = true;
-                    self.refresh(s);
-                    self.sel = self.first();
+                    self.edited(s);
                 }
             }
             (code, _) => { edit_line(&mut self.buf, &mut self.back, code, ctrl); }
         }
         Done::Stay
     }
+}
+
+fn read_folder(path: &str) -> io::Result<fs::ReadDir> {
+    if let Some(rest) = path.strip_prefix("~/") {
+        let home = dirs::home_dir().ok_or(io::ErrorKind::NotFound)?;
+        return fs::read_dir(home.join(rest));
+    }
+    fs::read_dir(if path.is_empty() { "." } else { path })
+}
+
+fn parent_folder(dir: &str) -> Option<String> {
+    let path = Path::new(dir);
+    if dir.is_empty() || path == Path::new(".") {
+        return Some("../".into());
+    }
+    if path.ends_with("..") {
+        return Some(format!("{dir}../"));
+    }
+    let home;
+    let parent = if dir == "~/" {
+        home = dirs::home_dir()?;
+        home.parent()?
+    } else {
+        path.parent()?
+    };
+    let parent = parent.to_str()?;
+    Some(if parent.is_empty() { "./".into() } else { format!("{}/", parent.trim_end_matches('/')) })
+}
+
+fn folder_options(path: &str, browse: bool) -> Vec<Opt> {
+    if path == "~" {
+        return vec![Opt { label: "~/".into(), value: "~/".into() }];
+    }
+    let prefix = path.rsplit('/').next().unwrap_or_default();
+    let dir = &path[..path.len() - prefix.len()];
+    if browse && !prefix.is_empty() && let Ok(entries) = read_folder(path) {
+        return folder_entries(entries, &format!("{path}/"), "");
+    }
+    match read_folder(dir) {
+        Ok(entries) => folder_entries(entries, dir, if browse { "" } else { prefix }),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn folder_entries(entries: fs::ReadDir, dir: &str, prefix: &str) -> Vec<Opt> {
+    let mut options: Vec<_> = entries.flatten().filter_map(|entry| {
+        let mut label = entry.file_name().into_string().ok()?;
+        if !label.starts_with(prefix) || label.starts_with('.') && !prefix.starts_with('.') {
+            return None;
+        }
+        let kind = entry.file_type().ok()?;
+        if !(kind.is_dir() || kind.is_symlink() && entry.path().is_dir()) {
+            return None;
+        }
+        label.push('/');
+        let value = format!("{dir}{label}");
+        Some(Opt { label, value })
+    }).collect();
+    options.sort_unstable_by(|a, b| a.label.cmp(&b.label));
+    if let Some(value) = parent_folder(dir) {
+        options.push(Opt { label: "../".into(), value });
+    }
+    options
 }
 
 #[cfg(test)]
@@ -243,5 +350,34 @@ mod tests {
         assert_eq!(edit.buf, "swarm author:");
         key(&mut edit, KeyCode::Char('x'));
         assert_eq!(edit.buf, "swarm author:x");
+    }
+
+    #[test]
+    fn folder_dropdown_browses_existing_directories_and_keeps_new_paths() {
+        let root = std::env::temp_dir().join(format!("yeda-folders-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("papers/with spaces")).unwrap();
+        fs::create_dir(root.join("inbox")).unwrap();
+        fs::create_dir(root.join(".hidden")).unwrap();
+        fs::write(root.join("paper.txt"), "").unwrap();
+        let new_path = root.join("new-library").into_os_string().into_string().unwrap();
+        let mut edit = Edit::folder(&new_path, false);
+        let labels: Vec<_> = (0..edit.shown.len()).map(|i| edit.label(i)).collect();
+        assert_eq!(labels, ["inbox/", "papers/", "../"]);
+        assert_eq!(key(&mut edit, KeyCode::Enter), Done::Commit(new_path));
+
+        let mut edit = Edit::folder(&root.to_string_lossy(), false);
+        key(&mut edit, KeyCode::Down);
+        key(&mut edit, KeyCode::Down);
+        key(&mut edit, KeyCode::Tab);
+        assert_eq!(edit.buf, format!("{}/papers/", root.display()));
+        assert_eq!(edit.label(0), "with spaces/");
+        key(&mut edit, KeyCode::Up);
+        key(&mut edit, KeyCode::Tab);
+        assert_eq!(edit.buf, format!("{}/", root.display()));
+        edit.paste("pap", &mut Searcher::new());
+        assert_eq!((edit.label(0), edit.label(1)), ("papers/", "../"));
+        key(&mut edit, KeyCode::Down);
+        assert_eq!(key(&mut edit, KeyCode::Enter), Done::Commit(format!("{}/papers/", root.display())));
+        fs::remove_dir_all(root).unwrap();
     }
 }

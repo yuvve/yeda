@@ -1,4 +1,3 @@
-use crate::complete::Words;
 use crate::field::{Done, Edit, Kind, Opt};
 use crate::nav::{self, Nav};
 use crate::ui::{cut, draw_options, editing_spans, wrapped};
@@ -69,8 +68,8 @@ const FIELDS: [(F, &str, &str); 12] = [
     (F::Password, "Password", "kept in the secret store"),
     (F::Name, "Location", "the name references use for where their PDF is"),
     (F::Git, "Git remote", "the library is a git repository; with a URL (git@github.com:you/papers.git) it is pushed there, for :sync; empty keeps it on this device"),
-    (F::Syncthing, "Syncthing", "write .stignore so Syncthing leaves .git and temporary files alone; say yes if Syncthing syncs the library folder"),
-    (F::Default, "Default", "open this library when yeda is given no folder (library = in config.toml)"),
+    (F::Syncthing, "Syncthing", "write .stignore so Syncthing leaves .git and temporary files alone"),
+    (F::Default, "Default Library", "open this library when yeda is given no folder (library = in config.toml)"),
 ];
 
 fn picked(f: F) -> bool {
@@ -152,6 +151,10 @@ impl Form {
         }
     }
 
+    fn path_field(&self, field: F) -> bool {
+        matches!(field, F::Zotero | F::Library) || (field == F::Folder && self.dests()[self.dest].0 == Dest::Folder)
+    }
+
     fn open_field(&mut self, at_start: bool) {
         self.edit = Some(match FIELDS[self.sel].0 {
             F::Start => {
@@ -170,10 +173,8 @@ impl Form {
                 let options = ["yes", "no"].into_iter().map(|s| Opt { label: s.into(), value: s.into() }).collect();
                 Edit::new(if yes { "yes" } else { "no" }, Kind::Pick, options, at_start)
             }
-            f => {
-                let edit = Edit::new(&self.values[self.sel], Kind::Text, Vec::new(), at_start);
-                if matches!(f, F::Zotero | F::Library | F::Folder) && (f != F::Folder || self.dests()[self.dest].0 == Dest::Folder) { edit.completing(Words::Path) } else { edit }
-            }
+            f if self.path_field(f) => Edit::folder(&self.values[self.sel], at_start),
+            _ => Edit::new(&self.values[self.sel], Kind::Text, Vec::new(), at_start),
         });
     }
 
@@ -219,10 +220,7 @@ impl Form {
         if picked(FIELDS[self.sel].0) { return; }
         if self.edit.is_none() { self.open_field(false); }
         if let Some(edit) = &mut self.edit {
-            for c in text.trim_end().replace("\r\n", "\n").chars() {
-                let c = if matches!(c, '\r' | '\n') { ' ' } else { c };
-                edit.key(KeyEvent::from(KeyCode::Char(c)), &mut self.searcher);
-            }
+            edit.paste(text, &mut self.searcher);
         }
     }
 
@@ -319,14 +317,16 @@ pub fn run(term: &mut DefaultTerminal, library: &str) -> Result<Option<Answers>>
 }
 
 fn draw(f: &mut ratatui::Frame, form: &Form) {
+    const LABEL_WIDTH: usize = 15;
+    let indent = LABEL_WIDTH + 2;
     let mut lines = vec![Line::raw("")];
     let width = 100.min(f.area().width);
-    let value_width = (width as usize).saturating_sub(2 + 13);
+    let value_width = usize::from(width).saturating_sub(2 + indent);
     let mut edit_row = None;
     for i in form.visible() {
         let (field, label, _) = FIELDS[i];
         let edit = form.edit.as_ref().filter(|_| i == form.sel);
-        let mut spans = vec![Span::raw(format!("{label:>11}  ")).bold()];
+        let mut spans = vec![Span::raw(format!("{label:>LABEL_WIDTH$}  ")).bold()];
         if let Some(edit) = edit {
             edit_row = Some(lines.len());
             spans.extend(editing_spans(edit, field == F::Password, value_width));
@@ -340,17 +340,17 @@ fn draw(f: &mut ratatui::Frame, form: &Form) {
                 _ => form.values[i].clone(),
             };
             spans.push(Span::raw(cut(&value, value_width.saturating_sub(2))));
-            if picked(field) { spans.push(Span::raw(" ▾").dim()); }
+            if picked(field) || form.path_field(field) { spans.push(Span::raw(" ▾").dim()); }
         }
         let line = Line::from(spans);
         lines.push(if i == form.sel && edit.is_none() { line.reversed() } else { line });
     }
     lines.push(Line::raw(""));
     for line in wrapped(form.hint(), value_width) {
-        lines.push(Line::raw(format!("{:>11}  {line}", "")).dim());
+        lines.push(Line::raw(format!("{:indent$}{line}", "")).dim());
     }
     for line in wrapped(&form.error, value_width).into_iter().filter(|_| !form.error.is_empty()) {
-        lines.push(Line::raw(format!("{:>11}  {line}", "")).fg(Color::Red));
+        lines.push(Line::raw(format!("{:indent$}{line}", "")).fg(Color::Red));
     }
     let height = (lines.len() as u16 + 2).min(f.area().height);
     let [area] = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center).areas(f.area());
@@ -360,7 +360,7 @@ fn draw(f: &mut ratatui::Frame, form: &Form) {
     f.render_widget(Paragraph::new(lines).block(Block::bordered().title(title).border_style(Color::Cyan)), area);
     if let (Some(row), Some(edit)) = (edit_row, &form.edit) {
         let y = area.y.saturating_add(1 + row as u16);
-        let x = area.x.saturating_add(14);
+        let x = area.x.saturating_add(1 + indent as u16);
         if y < area.bottom().saturating_sub(1) {
             let limit = f.area();
             draw_options(f, edit, Rect::new(x, y, area.right().saturating_sub(x + 1), 1), limit);
