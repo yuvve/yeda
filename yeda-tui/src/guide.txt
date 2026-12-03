@@ -239,11 +239,14 @@ THE COMMAND LINE  ( : )
   for them. Further Tabs cycle, Shift-Tab goes back. The table search
   completes words from the cells and the table filter values of its column;
   the tag-color prompt completes color names; :discover's description
-  completes tags and collections; path fields (Path in :setup storage, the
-  folders in the init and import wizards) complete folders. Boxes for
-  names, URLs, users, numbers, ids and secrets have nothing to complete.
+  completes tags and collections. Boxes for names, URLs, users, numbers,
+  ids and secrets have nothing to complete.
   Esc drops the edit;
   Ctrl-S keeps it and saves the form. Esc in browsing closes without saving.
+
+  Local path fields in yeda init and :setup storage show a folder dropdown.
+  Up/Down highlight a folder; Tab opens it and ../ goes up. Enter uses
+  the highlighted folder or keeps the typed path, even if it is new.
 
   Text too long for a box scrolls sideways, with ‹ and › marking what is
   hidden; descriptions in :discover, :found and :setup web-search wrap. In
@@ -583,21 +586,23 @@ STORAGE  ( :setup storage )
     3. Settings: copy the App key, and leave "Allow public clients (Implicit
        Grant & PKCE)" on. Never use the App secret.
 
-LIBRARIES  ( yeda init, yeda import, yeda <dir> )
+LIBRARIES  ( yeda init, yeda <dir> )
 
-  yeda init creates an empty library. A form asks for its folder, where its
-  PDFs go (a local folder, a WebDAV folder, or none yet; Dropbox is added
-  afterwards with :setup storage) and whether it becomes the default
-  library. The library is ready for git and Syncthing.
+  yeda init opens a setup form. Start chooses an empty library or an import
+  from Zotero. Pick the library folder, where PDFs go (local, WebDAV,
+  Dropbox or none yet), and whether this becomes the default library.
+  An import also asks for Zotero's data folder. It imports items, annotations,
+  notes, tag colours and saved searches, and copies PDFs to the chosen place,
+  including linked files and files on Zotero's WebDAV server. Zotero can
+  stay open; it is only read. The library becomes a git repository and is
+  pushed to Git remote if given. Choose yes for Syncthing to write .stignore.
+  Once the library is ready, yeda offers LLM setup. Choose a subscription
+  sign-in or an API key, then choose a model to make it the default.
+  Not now or Esc leaves the library open; use :setup llm later. Use
+  :setup storage to add PDF locations later.
 
-  yeda import creates a library from Zotero's instead. The same form also
-  asks for Zotero's data folder. It imports the items, annotations, notes,
-  tag colours and saved searches, and copies every PDF to the chosen place,
-  whether Zotero stored it, linked it, or only has it on its WebDAV server.
-  Zotero can stay open; it is only read.
-
-  Enter opens a field. In PDFs and Default, pick an option with Up/Down
-  and Enter. Ctrl-S creates or imports the library; Esc quits without saving.
+  Enter opens a field. In a picker, use Up/Down and Enter. Ctrl-S creates
+  or imports the library; Esc quits without saving.
 
   yeda <dir> opens that library. Without a folder, yeda opens the current
   folder if it is a library, else the default library.

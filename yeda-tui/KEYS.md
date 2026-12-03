@@ -133,12 +133,14 @@ browse or edit in forms and pickers
 | `/ (browse)` | type a list filter; Enter keeps it, Esc clears it |
 | `Ctrl-S (browse)` | save or apply the form |
 | `Esc / q (browse)` | close without saving; clear a list filter first |
+| `Esc (init LLM setup)` | skip LLM setup and leave the library open; inside a field, undo the edit first |
 | `Tab / Shift-Tab (browse)` | no action; other letters and digits do not edit a field |
 | `typing (edit)` | edit text and fuzzy-filter the field's options |
 | `Up / Down, Ctrl-P / Ctrl-N (edit)` | move the highlight; Up from the first match goes back to the typed text (free-text fields) |
 | `Ctrl-D / Ctrl-U, PageDown / PageUp (edit)` | move the highlight half a page while options are shown |
-| `Tab (edit)` | complete the box: the highlighted option, else words, field values, colors or folders it can hold; Tab again cycles, Shift-Tab goes back |
-| `Enter (edit)` | take the highlighted option (the first match once you type); with no match keep the typed text, or stay open in option-only fields |
+| `Tab (edit)` | complete the box: the highlighted option, else words, field values or colors it can hold; Tab again cycles, Shift-Tab goes back |
+| `Tab (folder field)` | open the highlighted folder to browse inside it; ../ goes up |
+| `Enter (edit)` | take the highlighted option, or keep the typed text; an option-only field stays open without a match |
 | `Ctrl-S (edit)` | keep the edit and save or apply the form |
 | `Esc (edit)` | drop the edit and keep the old value |
 
