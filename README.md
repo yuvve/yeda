@@ -11,9 +11,11 @@ yeda is a vibe-coded alternative to Zotero for the terminal. Your library is a f
 
 ```sh
 cargo install yeda    # or download the binary from the latest release
-yeda init             # create a library, or `yeda import` one from Zotero
-yeda                  # open it
+yeda init             # create or import a library and set up an LLM
+yeda                  # reopen the default library
 ```
+
+To bring over a Zotero library, choose **import from Zotero** in **Start**.
 
 ## Read and annotate
 ![Reader](yeda-tui/screenshots/reader.png)
@@ -42,7 +44,7 @@ One row per paper, one column per question, filled in by an LLM (`:summarize`). 
 
 ## And more
 
-- **Collect:** by DOI, arXiv ID or ISBN (`:add`), by hand (`:new`), or from Zotero with annotations, notes, tag colours and saved searches (`yeda import`).
+- **Collect:** by DOI, arXiv ID or ISBN (`:add`), by hand (`:new`), or from Zotero with annotations, notes, tag colours and saved searches (`yeda init`).
 - **Organize:** collections, tags, reading status, search and saved searches.
 - **Fetch:** PDFs from open access or through your library's proxy (`:fetch`). [Configure PDF URL patterns](CONFIG.md#fetching-pdfs) for other publishers.
 - **Cite:** BibTeX or a citation style (`:cite`).
