@@ -34,8 +34,6 @@ pub struct Answers {
     pub folder: PathBuf,
     /// The WebDAV folder and its password, tested.
     pub dav: Option<(Dav, String)>,
-    /// The `[locations]` name the PDFs go under.
-    pub name: String,
     pub git_remote: Option<String>,
     pub stignore: bool,
     pub make_default: bool,
@@ -51,13 +49,12 @@ enum F {
     Url,
     User,
     Password,
-    Name,
     Git,
     Syncthing,
     Default,
 }
 
-const FIELDS: [(F, &str, &str); 12] = [
+const FIELDS: [(F, &str, &str); 11] = [
     (F::Start, "Start", "import a Zotero library, or start an empty one"),
     (F::Zotero, "Zotero", "Zotero's data folder, the one holding zotero.sqlite; Zotero is only read"),
     (F::Library, "Library", "the new library's folder: created if missing; an existing yeda library gets what it lacks"),
@@ -66,7 +63,6 @@ const FIELDS: [(F, &str, &str); 12] = [
     (F::Url, "WebDAV URL", "the folder PDFs go in, e.g. https://dav.example.com/yeda/; created if missing"),
     (F::User, "User", ""),
     (F::Password, "Password", "kept in the secret store"),
-    (F::Name, "Location", "the name references use for where their PDF is"),
     (F::Git, "Git remote", "the library is a git repository; with a URL (git@github.com:you/papers.git) it is pushed there, for :sync; empty keeps it on this device"),
     (F::Syncthing, "Syncthing", "write .stignore so Syncthing leaves .git and temporary files alone"),
     (F::Default, "Default Library", "open this library when yeda is given no folder (library = in config.toml)"),
@@ -96,7 +92,6 @@ impl Form {
         values[F::Zotero as usize] = "~/Zotero".into();
         values[F::Library as usize] = library.into();
         values[F::Folder as usize] = default_folder(Dest::Folder).into();
-        values[F::Name as usize] = default_name(Dest::Folder).into();
         Self { import: false, values, dest: 0, stignore: true, make_default: true, sel: F::Start as usize, error: String::new(), edit: None, pending_d: false, searcher: Searcher::new() }
     }
 
@@ -115,7 +110,6 @@ impl Form {
                 F::Zotero => self.import,
                 F::Folder => matches!(dest, Dest::Folder | Dest::Dropbox),
                 F::Url | F::User | F::Password => dest == Dest::Webdav,
-                F::Name => dest != Dest::Nowhere,
                 _ => true,
             })
             .collect()
@@ -141,10 +135,6 @@ impl Form {
         let before = self.dests()[self.dest].0;
         self.dest = i;
         let after = self.dests()[i].0;
-        let name = &mut self.values[F::Name as usize];
-        if *name == default_name(before) {
-            *name = default_name(after).into();
-        }
         let folder = &mut self.values[F::Folder as usize];
         if *folder == default_folder(before) {
             *folder = default_folder(after).into();
@@ -236,10 +226,6 @@ impl Form {
             return Err(format!("{} isn't empty and isn't a yeda library", library.display()));
         }
         let dest = self.dests()[self.dest].0;
-        let name = self.get(F::Name).to_string();
-        if dest != Dest::Nowhere && (name.is_empty() || ["zotero", "home", "files"].contains(&name.as_str())) {
-            return Err("name the location (zotero, home and files are taken by the import)".into());
-        }
         // A Dropbox folder is a path inside the app folder, not on this machine.
         let folder = if dest == Dest::Dropbox { PathBuf::from(self.get(F::Folder)) } else { expand(self.get(F::Folder)) };
         if (dest == Dest::Folder && folder.as_os_str().is_empty()) || (dest == Dest::Dropbox && !folder.components().all(|c| matches!(c, std::path::Component::Normal(_)))) {
@@ -259,7 +245,7 @@ impl Form {
             _ => None,
         };
         Ok(Answers {
-            import: self.import, zotero, library, dest, folder, dav, name,
+            import: self.import, zotero, library, dest, folder, dav,
             git_remote: Some(self.get(F::Git).to_string()).filter(|s| !s.is_empty()),
             stignore: self.stignore, make_default: self.make_default,
         })
@@ -267,14 +253,6 @@ impl Form {
 }
 
 enum Outcome { Stay, Close, Save }
-
-fn default_name(dest: Dest) -> &'static str {
-    match dest {
-        Dest::Webdav => "dav",
-        Dest::Dropbox => "dropbox",
-        _ => "pdfs",
-    }
-}
 
 /// Dropbox folders sit inside the app folder, so the default is not a path under `~`.
 fn default_folder(dest: Dest) -> &'static str {
@@ -411,7 +389,7 @@ mod tests {
         assert_eq!(f.dests()[f.dest].0, Dest::Webdav);
         next_dest(&mut f);
         assert_eq!(f.dests()[f.dest].0, Dest::Dropbox);
-        assert_eq!((f.get(F::Name), f.get(F::Folder)), ("dropbox", "pdfs"));
+        assert_eq!(f.get(F::Folder), "pdfs");
         // The Dropbox folder is checked for escapes, not for a `~/` path.
         f.values[F::Folder as usize] = "../etc".into();
         assert!(f.answers().is_err());
@@ -424,11 +402,12 @@ mod tests {
     #[test]
     fn paste_edits_at_the_cursor_without_committing() {
         let mut f = form();
-        f.sel = F::Name as usize;
+        f.sel = F::Git as usize;
+        f.values[F::Git as usize] = "papers.git".into();
         f.key(KeyCode::Char('i').into(), 10);
         f.paste("work-");
-        assert_eq!(f.get(F::Name), "pdfs");
+        assert_eq!(f.get(F::Git), "papers.git");
         f.key(KeyCode::Enter.into(), 10);
-        assert_eq!(f.get(F::Name), "work-pdfs");
+        assert_eq!(f.get(F::Git), "work-papers.git");
     }
 }

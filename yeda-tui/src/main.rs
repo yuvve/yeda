@@ -69,11 +69,12 @@ fn init() -> Result<()> {
         println!("{}", import_zotero(&a.zotero, dir)?);
     }
     if a.dest != wizard::Dest::Nowhere {
+        const PDF_LOCATION: &str = "pdfs";
         let mut lib = load_library(dir)?;
         let location: toml::Value = match (&a.dav, a.dest) {
             (Some((dav, _)), _) => toml::Table::from_iter([("kind".to_string(), "webdav".into()), ("url".to_string(), dav.url.clone().into()), ("user".to_string(), dav.user.clone().into())]).into(),
             (None, wizard::Dest::Dropbox) => {
-                let cloud = dropbox_sign_in(&a.name, &a.folder)?;
+                let cloud = dropbox_sign_in(PDF_LOCATION, &a.folder)?;
                 toml::Table::from_iter([("kind".to_string(), "dropbox".into()), ("folder".to_string(), cloud.folder.into())]).into()
             }
             (None, _) => {
@@ -85,7 +86,7 @@ fn init() -> Result<()> {
             }
         };
         let effect = lib.update_config(|t| {
-            library::config_section(t, "locations")?.insert(a.name.clone(), location);
+            library::config_section(t, "locations")?.insert(PDF_LOCATION.into(), location);
             Ok(())
         })?;
         yeda_fs::apply(dir, vec![effect])?;
@@ -96,9 +97,9 @@ fn init() -> Result<()> {
             }
         }
         let lib = load_library(dir)?;
-        let sources: std::collections::BTreeSet<String> = lib.refs.iter().flat_map(|r| &r.pdfs).map(|p| p.location.clone()).filter(|l| *l != a.name).collect();
+        let sources: std::collections::BTreeSet<String> = lib.refs.iter().flat_map(|r| &r.pdfs).map(|p| p.location.clone()).filter(|l| *l != PDF_LOCATION).collect();
         for from in sources {
-            copy_pdfs(&from, &a.name, dir)?;
+            copy_pdfs(&from, PDF_LOCATION, dir)?;
         }
     }
     git_init(dir, a.git_remote.as_deref());
