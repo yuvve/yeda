@@ -140,6 +140,7 @@ pub const MODAL_KEYS: &[(&str, &str)] = &[
     ("/ (browse)", "type a list filter; Enter keeps it, Esc clears it"),
     ("Ctrl-S (browse)", "save or apply the form"),
     ("Esc / q (browse)", "close without saving; clear a list filter first"),
+    ("Esc (init LLM setup)", "skip LLM setup and leave the library open; inside a field, undo the edit first"),
     ("Tab / Shift-Tab (browse)", "no action; other letters and digits do not edit a field"),
     ("typing (edit)", "edit text and fuzzy-filter the field's options"),
     ("Up / Down, Ctrl-P / Ctrl-N (edit)", "move the highlight; Up from the first match goes back to the typed text (free-text fields)"),

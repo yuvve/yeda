@@ -20,6 +20,7 @@ use yeda_core::ids;
 use yeda_core::browse::{self, Filter, Sort, SortField};
 use yeda_core::library::{self, Library, LlmFeature, Pdf, Ref, config_section};
 use yeda_core::graph::{self, Graph};
+use yeda_core::llm::Auth;
 use yeda_core::search::{self, FILTER_FIELDS, Searcher};
 use crate::cluster::ClusterView;
 use crate::complete::{self, Completion, Words};
@@ -46,6 +47,7 @@ pub enum Mode {
     Filter,
     /// The `:setup` form.
     Setup,
+    InitLlm,
     /// The `:setup` list of everything it sets.
     SetupMenu,
     /// The existing entries of one `:setup` kind, to edit or to add to.
@@ -74,9 +76,23 @@ pub enum Mode {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum WizardStep {
-    Provider,
+    Offer(usize),
+    Connection(usize),
+    Provider(Option<Auth>),
     Profile,
 }
+
+type WizardChoices = &'static [(&'static str, &'static str)];
+
+const INIT_LLM_CONNECTIONS: WizardChoices = &[
+    ("Codex (ChatGPT subscription)", "codex"),
+    ("Claude subscription", "claude"),
+    ("OpenAI API key", "openai"),
+    ("Anthropic API key", "anthropic"),
+    ("OpenRouter API key", "openrouter"),
+    ("OpenCode Go API key", "opencode-go"),
+    ("Other provider", "custom"),
+];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum HelpPage {
@@ -1122,6 +1138,7 @@ impl App {
             Mode::Pick => self.pick_key(k),
             Mode::Filter => self.filter_key(k),
             Mode::Setup => self.setup_key(k),
+            Mode::InitLlm => self.init_llm_key(k),
             Mode::SetupMenu => self.setup_menu_key(k),
             Mode::SetupPick => self.setup_pick_key(k),
             Mode::WebSearch => self.websearch_key(k),
@@ -1906,7 +1923,7 @@ impl App {
     fn open_setup_field(&mut self, at_start: bool) {
         let Some(form) = &self.setup else { return };
         let i = form.sel;
-        if form.testing || form.confirm_move { return; }
+        if form.testing || form.confirm_move || self.init_sign_in() { return; }
         if form.locked(i) {
             self.status = "set by the preset".into();
             return;
@@ -1979,6 +1996,8 @@ impl App {
             self.status = "the key stays where it is; change the URL back or type a key".into();
             return;
         }
+        let guided = self.init_setup_field().is_some();
+        let sign_in = self.init_sign_in();
         let Some(form) = &mut self.setup else { return };
         let i = form.sel;
         if let Some(edit) = &mut self.edit {
@@ -1997,14 +2016,16 @@ impl App {
         }
         let nav = nav::nav(&k, &mut self.pending_d);
         match nav {
+            Nav::Open { .. } if sign_in => self.submit_setup(),
             Nav::Open { at_start } => self.open_setup_field(at_start),
-            Nav::Delete if !form.locked(i) => self.commit_setup_field(i, String::new()),
+            Nav::Delete if !sign_in && !form.locked(i) => self.commit_setup_field(i, String::new()),
             Nav::Save => self.submit_setup(),
             Nav::Close => self.close_setup(),
-            Nav::Other if k.code == KeyCode::Char('g') && ctrl && !form.masked(i) && !form.locked(i) => {
+            Nav::Other if !guided && k.code == KeyCode::Char('g') && ctrl && !form.masked(i) && !form.locked(i) => {
                 self.edit_in_editor(TextTarget::Setup(i));
             }
-            _ => form.sel = nav::step(i, form.values.len(), &nav, self.page),
+            _ if !guided => form.sel = nav::step(i, form.values.len(), &nav, self.page),
+            _ => {}
         }
     }
 
@@ -2073,15 +2094,81 @@ impl App {
             self.status = "yeda init: the library has an LLM profile already; :setup llm changes it".into();
             return;
         }
-        if let Some(provider) = self.lib.providers.keys().next().cloned() {
-            self.open_init_profile(&provider);
-            return;
+        self.init_wizard = Some(WizardStep::Offer(0));
+        self.mode = Mode::InitLlm;
+    }
+
+    pub(crate) fn init_llm_picker(&self) -> Option<(&'static str, WizardChoices, usize)> {
+        match self.init_wizard? {
+            WizardStep::Offer(sel) => Some(("Set up an LLM? (recommended)", &[("Yes", "yes"), ("Not now", "no")], sel)),
+            WizardStep::Connection(sel) => Some(("How do you want to connect?", INIT_LLM_CONNECTIONS, sel)),
+            _ => None,
         }
-        self.setup = Some(SetupForm::new(setup::Kind::Provider, "", &self.lib));
-        self.setup_from_web_search = false;
+    }
+
+    fn init_llm_key(&mut self, k: KeyEvent) {
+        let Some((_, choices, sel)) = self.init_llm_picker() else { return };
+        let nav = nav::nav(&k, &mut self.pending_d);
+        match nav {
+            Nav::Close => self.close_setup(),
+            Nav::Open { .. } => match choices[sel].1 {
+                "yes" => {
+                    if let Some(provider) = self.lib.providers.keys().next().cloned() {
+                        self.open_init_profile(&provider);
+                    } else {
+                        self.init_wizard = Some(WizardStep::Connection(0));
+                    }
+                }
+                "no" => self.close_setup(),
+                provider => self.open_init_provider(provider),
+            },
+            _ => {
+                let next = nav::step(sel, choices.len(), &nav, self.page);
+                if let Some(WizardStep::Offer(sel) | WizardStep::Connection(sel)) = &mut self.init_wizard {
+                    *sel = next;
+                }
+            }
+        }
+    }
+
+    fn open_init_provider(&mut self, provider: &str) {
+        let mut form = SetupForm::new(setup::Kind::Provider, "", &self.lib);
+        let auth = match provider {
+            "custom" => {
+                form.values[1] = "custom".into();
+                None
+            }
+            "openai" => {
+                for (field, value) in form.values.iter_mut().zip(["openai", "custom", "responses", "https://api.openai.com/v1", "api-key"]) {
+                    *field = value.into();
+                }
+                Some(Auth::ApiKey)
+            }
+            preset => {
+                form.values[0] = preset.into();
+                form.values[1] = preset.into();
+                form.provider_changed();
+                yeda_core::llm::preset(preset).map(|p| p.auth)
+            }
+        };
+        if auth.is_some() {
+            form.sel = 6;
+        }
+        self.setup = Some(form);
         self.mode = Mode::Setup;
-        self.init_wizard = Some(WizardStep::Provider);
-        self.status = "yeda init 1/2: name your LLM provider and pick a preset, then Ctrl-S; Esc stops".into();
+        self.init_wizard = Some(WizardStep::Provider(auth));
+    }
+
+    pub(crate) fn init_setup_field(&self) -> Option<usize> {
+        matches!(self.init_wizard, Some(WizardStep::Provider(Some(_)))).then_some(6)
+    }
+
+    pub(crate) fn init_sign_in(&self) -> bool {
+        matches!(self.init_wizard, Some(WizardStep::Provider(Some(Auth::Oauth))))
+    }
+
+    pub(crate) fn setting_up_init_llm(&self) -> bool {
+        self.init_wizard.is_some()
     }
 
     fn open_init_profile(&mut self, provider: &str) {
@@ -2092,7 +2179,6 @@ impl App {
         self.setup = Some(form);
         self.mode = Mode::Setup;
         self.init_wizard = Some(WizardStep::Profile);
-        self.status = "yeda init 2/2: pick a model (Enter lists them), then Ctrl-S; Esc stops".into();
     }
 
     fn finish_init_wizard(&mut self, profile: &str) {
@@ -2116,7 +2202,7 @@ impl App {
     /// Closes the `:setup` form, back to the `:setup` list or the web search popup it came from.
     fn close_setup(&mut self) {
         if self.init_wizard.take().is_some() {
-            self.status = "yeda init stopped; :setup llm finishes the LLM setup".into();
+            self.status = "LLM setup skipped; use :setup llm to finish it later".into();
         }
         self.edit = None;
         self.reset_models();
@@ -2815,7 +2901,7 @@ impl App {
         self.close_setup();
         self.status = status;
         match step.filter(|_| saved) {
-            Some(WizardStep::Provider) if kind == setup::Kind::Provider => self.open_init_profile(&name),
+            Some(WizardStep::Provider(_)) if kind == setup::Kind::Provider => self.open_init_profile(&name),
             Some(WizardStep::Profile) if kind == setup::Kind::Llm => self.finish_init_wizard(&name),
             _ => {}
         }
@@ -5809,29 +5895,68 @@ pub(crate) mod tests {
         stopped.on_key(KeyCode::Esc.into());
         assert!(stopped.mode == Mode::Normal);
         assert!(stopped.init_wizard.is_none());
-        assert!(stopped.status.contains("yeda init stopped"));
+        assert!(stopped.status.contains("LLM setup skipped"));
+
+        stopped.start_init_wizard();
+        stopped.on_key(KeyCode::Down.into());
+        stopped.on_key(KeyCode::Enter.into());
+        assert!(stopped.mode == Mode::Normal);
+        assert!(stopped.lib.providers.is_empty());
+        assert!(stopped.lib.llm.is_empty());
 
         let mut app = new_app();
         app.start_init_wizard();
+        for key in [KeyCode::Enter, KeyCode::Down, KeyCode::Down, KeyCode::Enter] {
+            app.on_key(key.into());
+        }
         assert!(app.mode == Mode::Setup);
         let form = app.setup.as_mut().unwrap();
         assert!(form.kind == setup::Kind::Provider);
-        form.values = ["lan", "custom", "chat-completions", "https://llm.example/v1", "none", "", ""].map(String::from).to_vec();
+        assert_eq!(form.name(), "openai");
+        form.values[6] = "test-key".into();
         let (section, _) = form.section().unwrap();
+        assert_eq!(section["base_url"].as_str(), Some("https://api.openai.com/v1"));
+        assert_eq!(section["protocol"].as_str(), Some("responses"));
+        assert!(!section.contains_key("key"));
         app.save_setup(section, "");
 
         let form = app.setup.as_mut().unwrap();
         assert!(form.kind == setup::Kind::Llm);
-        assert_eq!(form.values[1], "lan");
+        assert_eq!(form.values[1], "openai");
         assert_eq!(form.sel, 2);
         form.values[2] = "m".into();
         let (section, _) = form.section().unwrap();
         app.save_setup(section, "");
-        assert_eq!(app.lib.llm_defaults.default.as_deref(), Some("lan"));
+        assert_eq!(app.lib.llm_defaults.default.as_deref(), Some("openai"));
         assert!(app.mode == Mode::Normal);
         assert!(app.init_wizard.is_none());
         assert!(app.status.starts_with("yeda init done"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn init_wizard_distinguishes_subscription_from_api_key() {
+        use super::{Mode, setup};
+
+        for (index, preset, auth) in [
+            (0, "codex", "oauth"),
+            (1, "claude", "oauth"),
+            (3, "anthropic", "api-key"),
+        ] {
+            let mut app = plain_app();
+            app.start_init_wizard();
+            app.on_key(KeyCode::Enter.into());
+            for _ in 0..index {
+                app.on_key(KeyCode::Down.into());
+            }
+            app.on_key(KeyCode::Enter.into());
+            let form = app.setup.as_ref().unwrap();
+            assert!(form.kind == setup::Kind::Provider);
+            assert_eq!(form.values[1], preset);
+            assert_eq!(form.values[4], auth);
+            app.on_key(KeyCode::Esc.into());
+            assert!(app.mode == Mode::Normal && !app.quit);
+        }
     }
 
     pub(crate) fn graph_seed(id: &str, title: &str, cited_by: u64) -> yeda_core::graph::Node {

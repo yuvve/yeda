@@ -596,9 +596,10 @@ LIBRARIES  ( yeda init, yeda <dir> )
   including linked files and files on Zotero's WebDAV server. Zotero can
   stay open; it is only read. The library becomes a git repository and is
   pushed to Git remote if given. Choose yes for Syncthing to write .stignore.
-  Then yeda opens the library and asks for an LLM provider and model profile.
-  Esc stops LLM setup; use :setup llm to finish it later. Use :setup storage
-  to add PDF locations later.
+  Once the library is ready, yeda offers LLM setup. Choose a subscription
+  sign-in or an API key, then choose a model to make it the default.
+  Not now or Esc leaves the library open; use :setup llm later. Use
+  :setup storage to add PDF locations later.
 
   Enter opens a field. In a picker, use Up/Down and Enter. Ctrl-S creates
   or imports the library; Esc quits without saving.

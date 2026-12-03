@@ -602,6 +602,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     match app.mode {
         Mode::Filter => draw_filter(f, app, main),
         Mode::Setup => draw_setup(f, app, main),
+        Mode::InitLlm => draw_init_llm(f, app, main),
         Mode::SetupMenu => draw_setup_menu(f, app, main),
         Mode::SetupPick => draw_setup_pick(f, app, main),
         Mode::Confirm if app.setup_picker.is_some() => draw_setup_pick(f, app, main),
@@ -665,20 +666,44 @@ fn draw_filter(f: &mut Frame, app: &App, main: Rect) {
 const SIGN_IN_INTRO: &str = "yeda opened the sign-in link in your browser; press y to copy it, then finish signing in:";
 const CODE_INTRO: &str = "yeda opened this link in your browser; allow access, then paste the code it shows below and press Ctrl-S:";
 
+fn draw_init_llm(f: &mut Frame, app: &App, main: Rect) {
+    let Some((question, options, sel)) = app.init_llm_picker() else { return };
+    let area = popup(main, 64, options.len() as u16 + 2);
+    f.render_widget(Clear, area);
+    f.render_stateful_widget(
+        List::new(options.iter().map(|&(label, _)| ListItem::new(label)))
+            .block(block(format!(" {question} · Esc skip LLM setup "), true))
+            .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+        area,
+        &mut ListState::default().with_selected(Some(sel)),
+    );
+}
+
 fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
     let Some(form) = &app.setup else { return };
     let fields = form.fields();
+    let only = app.init_setup_field();
+    let sign_in = app.init_sign_in();
+    let selected_row = if only.is_some() { 0 } else { form.sel };
     let w = fields.iter().map(|(label, _)| label.chars().count()).max().unwrap_or(0).max(10);
     let value_width = (main.width.min(76) as usize).saturating_sub(2 + w + 2);
     let mut lines: Vec<Line> = fields
         .iter()
         .zip(&form.values)
         .enumerate()
+        .filter(|(i, _)| only.is_none_or(|field| field == *i))
         .map(|(i, ((label, _), value))| {
             let edit = app.edit.as_ref().filter(|_| i == form.sel);
+            let label = match (only, sign_in) {
+                (Some(_), true) => "Sign in",
+                (Some(_), false) => "API key",
+                _ => label,
+            };
             let mut spans = vec![Span::raw(format!("{label:>w$}  ")).bold()];
             if let Some(edit) = edit {
                 spans.extend(editing_spans(edit, form.masked(i), value_width));
+            } else if sign_in {
+                spans.push(Span::raw(form.name()));
             } else {
                 spans.push(Span::raw(cut(&if form.masked(i) { "•".repeat(value.chars().count()) } else { value.clone() }, value_width.saturating_sub(2))));
                 if form.choice(i).is_some() && !form.locked(i) {
@@ -696,6 +721,10 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
         crate::app::SECRET_WAIT.to_string()
     } else if form.testing {
         "testing the connection…".to_string()
+    } else if sign_in {
+        "Sign in through your browser".to_string()
+    } else if only.is_some() {
+        format!("Enter the API key for {}", form.name())
     } else {
         fields[form.sel].1.to_string()
     };
@@ -743,13 +772,21 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
     f.render_widget(Clear, area);
     let footer = if app.edit.is_some() {
         " Enter keep · Tab complete · Esc undo · Ctrl-S save ".into()
+    } else if app.setting_up_init_llm() {
+        if form.testing {
+            " Esc skip LLM setup ".into()
+        } else if sign_in {
+            " Enter sign in · Esc skip LLM setup ".into()
+        } else {
+            " Enter edit · Ctrl-S save · Esc skip LLM setup ".into()
+        }
     } else {
         format!(" Enter edit · Ctrl-S {} · dd clear · Esc cancel ", if matches!(form.kind, crate::setup::Kind::Search | crate::setup::Kind::Reference | crate::setup::Kind::Proxy | crate::setup::Kind::Table | crate::setup::Kind::Provider | crate::setup::Kind::LlmDefaults) { "save" } else { "test and save" })
     };
-    let scroll = follow(form.sel, form.sel + 1, area.height.saturating_sub(2) as usize);
+    let scroll = follow(selected_row, selected_row + 1, area.height.saturating_sub(2) as usize);
     f.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(block(format!(" {what} ·{footer}"), true)), area);
     if let Some(edit) = &app.edit {
-        let row_y = (area.y + 1).saturating_add(form.sel as u16 - scroll);
+        let row_y = (area.y + 1).saturating_add(selected_row as u16 - scroll);
         let left = area.x.saturating_add(w as u16 + 3);
         if row_y < area.bottom().saturating_sub(1) {
             let row = Rect::new(left, row_y, area.right().saturating_sub(left + 1), 1);
