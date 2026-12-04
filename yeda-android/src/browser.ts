@@ -1,6 +1,6 @@
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
-import { hasFileAccess, openUrl, pickFolder, pickPdf, requestFileAccess } from './bridge';
+import { hasFileAccess, pickFolder, pickPdf, requestFileAccess, signInDropbox } from './bridge';
 import { einkMode, setEinkMode } from '../../yeda-reader/src/pen';
 import { inspect, Region } from './pdftext';
 
@@ -563,17 +563,14 @@ export function showBrowser(openReader: () => void): () => boolean {
 		const kind = h('select', {}, ...Object.entries(kinds).map(([value, label]) => h('option', { value }, label)));
 		const name = field('name, e.g. papers');
 		const where = field('https://dav.example.com/pdfs/', 'url'), user = field('user'), password = field('password', 'password');
-		const code = field('the code Dropbox shows');
 		const hint = h('p', { className: 'meta' });
-		const finish = button('Finish sign-in', () => {});
-		let verifier = '';
 		const sync = () => {
 			const dropbox = kind.value === 'dropbox';
 			user.hidden = password.hidden = dropbox;
-			code.hidden = finish.hidden = !dropbox || !verifier;
+			test.textContent = dropbox ? 'Sign in and save' : 'Test and save';
 			where.placeholder = dropbox ? 'folder in the Dropbox app folder, e.g. pdfs' : 'https://dav.example.com/pdfs/';
 			hint.textContent = dropbox
-				? 'Opens Dropbox in the browser; allow yeda, then paste the code it shows.'
+				? 'Opens the Dropbox app, or the browser without it; allow yeda there and the location is saved.'
 				: 'Adds or replaces [locations.<name>] in yeda.toml after a test login; the password goes to the Keystore.';
 		};
 		kind.addEventListener('change', sync);
@@ -582,24 +579,23 @@ export function showBrowser(openReader: () => void): () => boolean {
 			await refresh();
 			await showSettings();
 		};
-		finish.addEventListener('click', () => run(async () => {
-			await invoke('dropbox_finish', { name: name.value, folder: where.value, verifier, code: code.value });
-			await saved();
-		}));
 		const test = button('Test and save', () => run(async () => {
 			if (kind.value === 'webdav') {
 				await invoke('setup_webdav', { name: name.value, url: where.value, user: user.value, password: password.value });
 				await saved();
 				return;
 			}
-			const link = await invoke<{ url: string; verifier: string }>('dropbox_link', { folder: where.value });
-			verifier = link.verifier;
-			sync();
-			openUrl(link.url);
-			say('allow yeda in the browser, then paste the code Dropbox shows');
+			if (!name.value.trim()) throw new Error('give the location a name');
+			const token = await signInDropbox();
+			if (!token) {
+				say('Dropbox sign-in cancelled');
+				return;
+			}
+			await invoke('setup_dropbox', { name: name.value, folder: where.value, token });
+			await saved();
 		}));
 		sync();
-		return h('div', {}, hint, kind, name, where, user, password, code, test, finish);
+		return h('div', {}, hint, kind, name, where, user, password, test);
 	}
 
 	function einkToggle() {

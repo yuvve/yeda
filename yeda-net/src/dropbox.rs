@@ -1,7 +1,8 @@
 //! Dropbox as PDF storage, through the HTTP API with the "App folder" permission: paths are
 //! relative to the folder Dropbox made for the app.
 //!
-//! Sign-in has no redirect: Dropbox shows a code, which the user pastes back.
+//! The terminal sign-in has no redirect: Dropbox shows a code, which the user pastes back.
+//! The Android app signs in through the Dropbox SDK instead and passes the refresh token in.
 
 use crate::oauth::{encode, pkce, token_response};
 use crate::remote::{access_token, agent, check_status, client_id, json_or_error, read_limited};
@@ -12,7 +13,8 @@ use std::sync::Mutex;
 use yeda_core::library::Cloud;
 
 /// The app key of yeda's Dropbox app. Not a secret: the browser sees it in every sign-in link.
-const APP_KEY: &str = "gzhh7xgpiedqdb9";
+/// yeda-android's Gradle build reads the same file for the Dropbox SDK.
+const APP_KEY: &str = include_str!("dropbox_app_key").trim_ascii();
 const AUTHORIZE: &str = "https://www.dropbox.com/oauth2/authorize";
 const TOKEN: &str = "https://api.dropboxapi.com/oauth2/token";
 const RPC: &str = "https://api.dropboxapi.com/2/";
