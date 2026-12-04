@@ -288,6 +288,19 @@ THE COMMAND LINE  ( : )
   command: :discover --llm gpt swarm robots. -- ends the options, so what
   follows is text even if it starts with --.
 
+SHELL COMPLETION
+
+  Run yeda completions <bash|zsh|fish> in your shell, not at yeda's : prompt.
+  Add the line for your shell to its startup file:
+
+    Bash  (~/.bashrc)                 source <(yeda completions bash)
+    Zsh   (~/.zshrc, after compinit)  source <(yeda completions zsh)
+    Fish  (config.fish)               yeda completions fish | source
+
+  In a new shell, type yeda cite and press Tab after the space to see keys
+  from the default library. Tab also completes subcommands, options and paths.
+  Run yeda --help for the list of shell commands.
+
 SECRETS  ( :secrets, :envvars )
 
   When a password or API key is missing, yeda asks for it and offers to save

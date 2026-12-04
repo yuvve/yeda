@@ -195,7 +195,9 @@ pub fn rows(contexts: &[(&str, Bindings)]) -> Vec<(String, String)> {
     rows.push(("[modals]".into(), "browse or edit in forms and pickers".into()));
     rows.extend(MODAL_KEYS.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     rows.push((String::new(), String::new()));
-    rows.extend(COMMANDS.iter().chain(NOTES).map(|(k, v)| (k.to_string(), v.to_string())));
+    rows.extend(COMMANDS.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    rows.push(("yeda completions <bash|zsh|fish>".into(), "set up Tab completion in your shell; see Shell completion in :help".into()));
+    rows.extend(NOTES.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     rows.remove(0);
     rows
 }
