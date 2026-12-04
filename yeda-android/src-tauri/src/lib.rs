@@ -510,31 +510,17 @@ fn dropbox_of(folder: String) -> library::Cloud {
     library::Cloud { folder: folder.trim().trim_matches('/').to_string(), client_id: None }
 }
 
-#[derive(Serialize)]
-struct DropboxLink {
-    url: String,
-    verifier: String,
-}
-
-/// The Dropbox link to open, and the verifier to give back with the code it shows.
+/// Checks a Dropbox sign-in, then keeps the refresh token in the Keystore and `[locations.<name>]` in yeda.toml.
 #[tauri::command]
-fn dropbox_link(folder: String) -> Res<DropboxLink> {
-    let sign_in = yeda_net::dropbox::start(&dropbox_of(folder)).map_err(err)?;
-    Ok(DropboxLink { url: sign_in.url, verifier: sign_in.verifier })
-}
-
-#[tauri::command]
-async fn dropbox_finish(app: AppHandle, state: State<'_, Shared>, name: String, folder: String, verifier: String, code: String) -> Res<()> {
+async fn setup_dropbox(app: AppHandle, state: State<'_, Shared>, name: String, folder: String, token: String) -> Res<()> {
     let name = name.trim().to_string();
     if name.is_empty() {
         return Err("give the location a name".into());
     }
-    let cloud = dropbox_of(folder);
-    let remote = library::Remote::Dropbox(cloud.clone());
-    let secret = tauri::async_runtime::spawn_blocking(move || yeda_net::dropbox::finish(&cloud, &verifier, &code)).await.map_err(|e| e.to_string())?.map_err(err)?;
-    let (login, token) = (remote.clone(), secret.clone());
-    tauri::async_runtime::spawn_blocking(move || yeda_net::remote::login(&login, &token)).await.map_err(|e| e.to_string())?.map_err(err)?;
-    yeda_secrets::set(&yeda_secrets::remote_account(&name, &remote), &secret).map_err(err)?;
+    let remote = library::Remote::Dropbox(dropbox_of(folder));
+    let (login, secret) = (remote.clone(), token.clone());
+    tauri::async_runtime::spawn_blocking(move || yeda_net::remote::login(&login, &secret)).await.map_err(|e| e.to_string())?.map_err(err)?;
+    yeda_secrets::set(&yeda_secrets::remote_account(&name, &remote), &token).map_err(err)?;
     save_location(&app, &state, name, &remote)
 }
 
@@ -683,8 +669,7 @@ fn browser_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         set_library,
         set_location,
         setup_webdav,
-        dropbox_link,
-        dropbox_finish,
+        setup_dropbox,
         refresh,
         list,
         parse_query,
