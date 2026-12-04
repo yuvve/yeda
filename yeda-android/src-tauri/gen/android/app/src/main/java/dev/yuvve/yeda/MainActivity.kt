@@ -16,17 +16,29 @@ import android.view.View
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.dropbox.core.DbxRequestConfig
+import com.dropbox.core.android.Auth
 import org.json.JSONArray
 import java.io.File
 
 class MainActivity : TauriActivity() {
   private lateinit var webView: WebView
   private var openWithUri: Uri? = null
+  private var dropboxCallback: String? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
     openWithUri = viewedUri(intent)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    // The SDK's AuthActivity finishes into this activity, with or without a credential.
+    dropboxCallback?.let {
+      dropboxCallback = null
+      reply(it, Auth.getDbxCredential()?.refreshToken)
+    }
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -87,10 +99,11 @@ class MainActivity : TauriActivity() {
       }
     }
 
-    /** Opens an https:// link in the browser, for sign-ins. */
+    /** Replies with the Dropbox refresh token, or null if sign-in is cancelled. */
     @JavascriptInterface
-    fun openUrl(url: String) = runOnUiThread {
-      if (url.startsWith("https://")) startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    fun signInDropbox(callback: String) = runOnUiThread {
+      dropboxCallback = callback
+      Auth.startOAuth2PKCE(this@MainActivity, BuildConfig.DROPBOX_APP_KEY, DbxRequestConfig.newBuilder("yeda").build())
     }
 
     /** The PDF passed through "Open with", as a path; consumed by the call. */
