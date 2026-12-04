@@ -39,12 +39,63 @@ use std::time::{Duration, Instant};
 use yeda_core::library::{self, Library};
 use yeda_core::{tables, zotero};
 
-const USAGE: &str = "usage: yeda [library dir]
-       yeda init     (a form that creates a library or moves a Zotero library, PDFs included, into a new one; then sets up an LLM)
-       yeda read <file.pdf> [--annotations <dir>] [--page N]
-       yeda import-zotero <zotero data dir> [library dir] [--pdfs-to <location>]
-       yeda import-table <table name> <file.csv> [library dir]
-       yeda copy-pdfs <from location> <to location> [library dir]";
+/// A reference manager built on plain-text files and a terminal interface.
+#[derive(clap::Parser)]
+#[command(name = "yeda", args_conflicts_with_subcommands = true)]
+struct Cli {
+    /// Library folder to open [default: the current folder if it is a library, else `library` in config.toml]
+    #[arg(value_name = "DIR", value_hint = clap::ValueHint::DirPath)]
+    library: Option<PathBuf>,
+    #[command(subcommand)]
+    action: Option<Action>,
+}
+
+#[derive(clap::Subcommand)]
+#[expect(clippy::large_enum_variant, reason = "The action is parsed once; boxing would add a heap allocation")]
+enum Action {
+    /// Create a library or move a Zotero library, PDFs included, into a new one; then set up an LLM
+    Init,
+    /// Open a PDF in the reader
+    Read(yeda_reader_lib::ReadArgs),
+    /// Import a Zotero data folder into a library
+    ImportZotero {
+        #[arg(value_name = "ZOTERO_DIR", value_hint = clap::ValueHint::DirPath)]
+        zotero: PathBuf,
+        #[arg(value_name = "LIBRARY_DIR", value_hint = clap::ValueHint::DirPath)]
+        library: Option<PathBuf>,
+        /// Then copy the PDFs to this location
+        #[arg(long, value_name = "LOCATION")]
+        pdfs_to: Option<String>,
+    },
+    /// Import a table from CSV
+    ImportTable {
+        table: String,
+        #[arg(value_name = "FILE.csv", value_hint = clap::ValueHint::FilePath)]
+        csv: PathBuf,
+        #[arg(value_name = "LIBRARY_DIR", value_hint = clap::ValueHint::DirPath)]
+        library: Option<PathBuf>,
+    },
+    /// Copy every PDF from one location to another and point the references at the copies
+    CopyPdfs {
+        from: String,
+        to: String,
+        #[arg(value_name = "LIBRARY_DIR", value_hint = clap::ValueHint::DirPath)]
+        library: Option<PathBuf>,
+    },
+    /// Print the script that sets up Tab completion in a shell
+    Completions { shell: Shell },
+    #[command(hide = true)]
+    FetchWindow,
+    #[command(flatten)]
+    Script(cli::Script),
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+}
 
 /// `yeda init`: asks in a form, creates or imports the library, makes it a git repository, then opens it to set up an LLM.
 fn init() -> Result<()> {
@@ -173,9 +224,9 @@ const CONFIG_TEMPLATE: &str = r#"# Settings for this device. Everything else goe
 "#;
 
 /// `arg` if given; else the current folder if it is a library; else `library` from config.toml; else the current folder.
-fn library_dir(arg: Option<&String>) -> Result<PathBuf> {
+fn library_dir(arg: Option<&Path>) -> Result<PathBuf> {
     if let Some(a) = arg {
-        return Ok(a.into());
+        return Ok(a.to_path_buf());
     }
     let here = PathBuf::from(".");
     if here.join("yeda.toml").exists() || here.join("refs").is_dir() {
@@ -238,59 +289,63 @@ fn import_zotero(zotero: &Path, dir: &Path) -> Result<String> {
     result
 }
 
+/// Writes the registration script; the shell then calls `COMPLETE=<shell> yeda` on each Tab.
+fn print_completions(shell: Shell) -> Result<()> {
+    let name = match shell {
+        Shell::Bash => "bash",
+        Shell::Zsh => "zsh",
+        Shell::Fish => "fish",
+    };
+    let shells = clap_complete::env::Shells::builtins();
+    let completer = shells.completer(name).expect("clap_complete supports bash, zsh and fish");
+    completer.write_registration("COMPLETE", "yeda", "yeda", "yeda", &mut std::io::stdout())?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("read") {
-        yeda_reader_lib::run_with(args.into_iter().skip(1));
-        return Ok(());
-    }
-    if args.first().map(String::as_str) == Some("fetch-window") {
-        let job: yeda_reader_lib::fetch::Job = serde_json::from_reader(std::io::stdin()).context("fetch-window: a job as JSON on stdin")?;
-        yeda_reader_lib::fetch::run(job);
-        return Ok(());
-    }
-    if matches!(args.first().map(String::as_str), Some("help" | "--help" | "-h")) {
-        println!("{USAGE}\n{}", cli::USAGE);
-        return Ok(());
-    }
-    yeda_net::llm::set_install_id(ops::install_id());
-    if let Some(result) = cli::run(&args) {
-        return result;
-    }
-    if args.first().map(String::as_str) == Some("init") {
-        return init();
-    }
-    if args.first().map(String::as_str) == Some("import-zotero") {
-        let mut args = args.clone();
-        let pdfs_to = args.iter().position(|a| a == "--pdfs-to").map(|i| {
-            let to = args.get(i + 1).cloned();
-            args.drain(i..(i + 2).min(args.len()));
-            to
-        });
-        let zotero = args.get(1).context(USAGE)?;
-        let lib = &library_dir(args.get(2))?;
-        println!("{}", import_zotero(Path::new(zotero), lib)?);
-        if let Some(to) = pdfs_to {
-            copy_pdfs(ZOTERO_LOCATION, &to.context(USAGE)?, lib)?;
+    clap_complete::CompleteEnv::with_factory(<Cli as clap::CommandFactory>::command).complete();
+    let cli = <Cli as clap::Parser>::parse();
+    let action = match cli.action {
+        Some(Action::Read(args)) => {
+            yeda_reader_lib::run_with(args);
+            return Ok(());
         }
-        return Ok(());
+        Some(Action::FetchWindow) => {
+            let job: yeda_reader_lib::fetch::Job = serde_json::from_reader(std::io::stdin()).context("fetch-window: a job as JSON on stdin")?;
+            yeda_reader_lib::fetch::run(job);
+            return Ok(());
+        }
+        Some(Action::Completions { shell }) => return print_completions(shell),
+        action => action,
+    };
+    yeda_net::llm::set_install_id(ops::install_id());
+    match action {
+        Some(Action::Script(script)) => cli::run(script),
+        Some(Action::Init) => init(),
+        Some(Action::ImportZotero { zotero, library, pdfs_to }) => {
+            let lib = &library_dir(library.as_deref())?;
+            println!("{}", import_zotero(&zotero, lib)?);
+            if let Some(to) = pdfs_to {
+                copy_pdfs(ZOTERO_LOCATION, &to, lib)?;
+            }
+            Ok(())
+        }
+        Some(Action::CopyPdfs { from, to, library }) => copy_pdfs(&from, &to, &library_dir(library.as_deref())?),
+        Some(Action::ImportTable { table, csv, library }) => {
+            let dir = &library_dir(library.as_deref())?;
+            let mut lib = load_library(dir)?;
+            let csv = fs::read_to_string(&csv).with_context(|| csv.display().to_string())?;
+            let (report, effects) = tables::import_csv(&mut lib, &table, &csv)?;
+            yeda_fs::apply(dir, effects)?;
+            println!("{report}");
+            Ok(())
+        }
+        Some(Action::Read(_) | Action::FetchWindow | Action::Completions { .. }) => unreachable!("handled above"),
+        None => {
+            let config = ensure_config()?;
+            open_tui(library_dir(cli.library.as_deref())?, config.as_deref(), false)
+        }
     }
-    if args.first().map(String::as_str) == Some("copy-pdfs") {
-        let (Some(from), Some(to)) = (args.get(1), args.get(2)) else { anyhow::bail!(USAGE) };
-        return copy_pdfs(from, to, &library_dir(args.get(3))?);
-    }
-    if args.first().map(String::as_str) == Some("import-table") {
-        let (Some(name), Some(csv)) = (args.get(1), args.get(2)) else { anyhow::bail!(USAGE) };
-        let dir = &library_dir(args.get(3))?;
-        let mut lib = load_library(dir)?;
-        let csv = fs::read_to_string(csv).with_context(|| csv.clone())?;
-        let (report, effects) = tables::import_csv(&mut lib, name, &csv)?;
-        yeda_fs::apply(dir, effects)?;
-        println!("{report}");
-        return Ok(());
-    }
-    let config = ensure_config()?;
-    open_tui(library_dir(args.first())?, config.as_deref(), false)
 }
 
 fn open_tui(dir: PathBuf, config: Option<&Path>, init_wizard: bool) -> Result<()> {
@@ -579,4 +634,49 @@ fn suspend(term: &mut DefaultTerminal, f: impl FnOnce()) -> Result<()> {
     execute!(std::io::stdout(), terminal::EnterAlternateScreen, event::EnableBracketedPaste, event::EnableMouseCapture)?;
     term.clear()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::{CommandFactory, Parser};
+
+    #[test]
+    fn cli_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn parses_script_options() {
+        let parsed = Cli::try_parse_from(["yeda", "search", "--sort", "-year", "--json", "coll:x"]).unwrap();
+        let Some(Action::Script(cli::Script::Search(args))) = parsed.action else { panic!("expected search") };
+        assert_eq!(args.sort.as_deref(), Some("-year"));
+        assert!(args.json);
+        assert_eq!(args.query, ["coll:x"]);
+        assert!(Cli::try_parse_from(["yeda", "search", "--nope"]).is_err());
+        assert!(Cli::try_parse_from(["yeda", "fetch", "k", "--to"]).is_err());
+        let parsed = Cli::try_parse_from(["yeda", "mylib"]).unwrap();
+        assert_eq!(parsed.library.as_deref(), Some(Path::new("mylib")));
+        assert!(parsed.action.is_none());
+    }
+
+    #[test]
+    fn completes_subcommands_and_options() {
+        let complete = |args: &[&str], index| {
+            clap_complete::engine::complete(&mut Cli::command(), args.iter().map(Into::into).collect(), index, None)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.get_value().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        let commands = complete(&["yeda", ""], 1);
+        assert!(commands.iter().any(|c| c == "search"));
+        assert!(commands.iter().any(|c| c == "completions"));
+        assert!(!commands.iter().any(|c| c == "fetch-window"));
+        let options = complete(&["yeda", "search", "--s"], 2);
+        assert!(options.iter().any(|c| c == "--saved"));
+        assert!(options.iter().any(|c| c == "--sort"));
+        let sort = complete(&["yeda", "search", "--sort", "-y"], 3);
+        assert!(sort.iter().any(|c| c == "-year"));
+    }
 }

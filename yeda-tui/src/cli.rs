@@ -2,8 +2,11 @@
 
 use crate::{citations, discover, fetch, ops, pdftext};
 use anyhow::{Context, Result, bail};
+use clap::ValueHint;
+use clap_complete::engine::ValueCompleter;
+use clap_complete::{ArgValueCandidates, ArgValueCompleter, CompletionCandidate, PathCompleter};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use yeda_core::annotations;
@@ -13,105 +16,259 @@ use yeda_core::library::{self, Library, LlmFeature, Ref};
 use yeda_core::search::{self, Searcher};
 use yeda_core::tables;
 
-pub const USAGE: &str = "
-Commands for scripts and agents (each takes --lib <dir>; <key>… may be - to read keys from stdin, one per line):
-       yeda search [query] [--saved <name>] [--sort [-]<field>] [--json]
-       yeda annotations <key> [--json]
-       yeda add <DOI, arXiv ID or ISBN>… [--to <collection>] [--tag <tag>]…
-       yeda new --title <title> [--type --authors \"A; B\" --year --doi --url --journal --publisher --abstract --to <collection>] [--tag <tag>]…
-       yeda delete <key>…
-       yeda cite <key>… [--format <bibtex|ident|style|file.csl>]
-       yeda export <table> [file.csv]
-       yeda attach <key> <file.pdf> [--to <location>]
-       yeda detach <key> [--pdf <id>]
-       yeda fetch <key>… [--to <location>] [--no-window]
-       yeda cache [key…]
-       yeda extract <key>…
-       yeda graph <key>… [--refresh | --tags | --column <column>]
-       yeda discover [description] [--like <key>]… [--llm <profile>] [--json]
-       yeda summarize <key>… [--table <name>] [--llm <profile>] [--overwrite]
-       yeda sync";
+/// Commands that run one TUI command without the TUI, for scripts and agents.
+/// A <KEY>… argument may be `-` to read keys from stdin, one per line.
+#[derive(clap::Subcommand)]
+pub enum Script {
+    /// List references matching a query
+    Search(SearchArgs),
+    /// Show the annotations of a reference
+    Annotations(AnnotationsArgs),
+    /// Add references by DOI, arXiv ID or ISBN
+    Add(AddArgs),
+    /// Add a reference by hand
+    New(NewArgs),
+    /// Delete references
+    Delete(RefsArgs),
+    /// Print citations
+    Cite(CiteArgs),
+    /// Export a table as CSV
+    Export(ExportArgs),
+    /// Attach a PDF to a reference
+    Attach(AttachArgs),
+    /// Detach a PDF from a reference
+    Detach(DetachArgs),
+    /// Fetch PDFs from open access or through the library proxy
+    Fetch(FetchArgs),
+    /// Download remote PDFs to this device; all of them when no key is given
+    Cache(RefsArgs),
+    /// Extract the annotations stored in PDFs
+    Extract(RefsArgs),
+    /// Print the citation graph of references, or their clusters by tags or a table column
+    Graph(GraphArgs),
+    /// Find papers matching a description or like given references
+    Discover(DiscoverArgs),
+    /// Fill a table's columns with an LLM
+    Summarize(SummarizeArgs),
+    /// Sync the library through git
+    Sync(LibArg),
+}
 
-/// Every subcommand, with its options that take a value and its flags.
-const COMMANDS: &[(&str, &[&str], &[&str])] = &[
-    ("search", &["saved", "sort"], &["json"]),
-    ("annotations", &[], &["json"]),
-    ("add", &["to", "tag"], &[]),
-    ("new", &["title", "type", "authors", "year", "doi", "url", "journal", "publisher", "abstract", "to", "tag"], &[]),
-    ("delete", &[], &[]),
-    ("cite", &["format"], &[]),
-    ("export", &[], &[]),
-    ("attach", &["to"], &[]),
-    ("detach", &["pdf"], &[]),
-    ("fetch", &["to"], &["no-window"]),
-    ("cache", &[], &[]),
-    ("extract", &[], &[]),
-    ("graph", &["column"], &["refresh", "tags"]),
-    ("discover", &["like", "llm"], &["json"]),
-    ("summarize", &["table", "llm"], &["overwrite"]),
-    ("sync", &[], &[]),
-];
+#[derive(clap::Args)]
+pub struct LibArg {
+    /// Library folder [default: the current folder if it is a library, else `library` in config.toml]
+    #[arg(long = "lib", value_name = "DIR", value_hint = ValueHint::DirPath)]
+    dir: Option<PathBuf>,
+}
+
+#[derive(clap::Args)]
+pub struct SearchArgs {
+    #[command(flatten)]
+    lib: LibArg,
+    #[arg(value_name = "QUERY")]
+    pub(crate) query: Vec<String>,
+    #[arg(long, value_name = "NAME")]
+    saved: Option<String>,
+    #[arg(long, value_name = "[-]FIELD", allow_hyphen_values = true, add = ArgValueCandidates::new(sort_candidates))]
+    pub(crate) sort: Option<String>,
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(clap::Args)]
+pub struct AnnotationsArgs {
+    #[command(flatten)]
+    lib: LibArg,
+    #[arg(value_name = "KEY", add = ArgValueCandidates::new(key_candidates))]
+    key: String,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+pub struct AddArgs {
+    #[command(flatten)]
+    lib: LibArg,
+    #[arg(value_name = "ID", required = true)]
+    ids: Vec<String>,
+    #[arg(long, value_name = "COLLECTION")]
+    to: Option<String>,
+    #[arg(long)]
+    tag: Vec<String>,
+}
+
+#[derive(clap::Args)]
+pub struct NewArgs {
+    #[command(flatten)]
+    lib: LibArg,
+    #[arg(long)]
+    title: String,
+    #[arg(long = "type")]
+    kind: Option<String>,
+    #[arg(long, value_name = "\"A; B\"")]
+    authors: Option<String>,
+    #[arg(long)]
+    year: Option<String>,
+    #[arg(long)]
+    doi: Option<String>,
+    #[arg(long)]
+    url: Option<String>,
+    #[arg(long)]
+    journal: Option<String>,
+    #[arg(long)]
+    publisher: Option<String>,
+    #[arg(long)]
+    r#abstract: Option<String>,
+    #[arg(long, value_name = "COLLECTION")]
+    to: Option<String>,
+    #[arg(long)]
+    tag: Vec<String>,
+}
+
+#[derive(clap::Args)]
+pub struct RefsArgs {
+    #[command(flatten)]
+    lib: LibArg,
+    #[arg(value_name = "KEY", add = ArgValueCandidates::new(key_candidates))]
+    keys: Vec<String>,
+}
+
+#[derive(clap::Args)]
+pub struct CiteArgs {
+    #[command(flatten)]
+    lib: LibArg,
+    #[arg(value_name = "KEY", add = ArgValueCandidates::new(key_candidates))]
+    keys: Vec<String>,
+    #[arg(long, value_name = "bibtex|ident|style|FILE.csl", add = ArgValueCompleter::new(format_candidates))]
+    format: Option<String>,
+}
+
+#[derive(clap::Args)]
+pub struct ExportArgs {
+    #[command(flatten)]
+    lib: LibArg,
+    table: String,
+    #[arg(value_name = "FILE.csv", value_hint = ValueHint::FilePath)]
+    file: Option<String>,
+}
+
+#[derive(clap::Args)]
+pub struct AttachArgs {
+    #[command(flatten)]
+    lib: LibArg,
+    #[arg(value_name = "KEY", add = ArgValueCandidates::new(key_candidates))]
+    key: String,
+    #[arg(value_name = "FILE.pdf", value_hint = ValueHint::FilePath)]
+    file: String,
+    #[arg(long, value_name = "LOCATION")]
+    to: Option<String>,
+}
+
+#[derive(clap::Args)]
+pub struct DetachArgs {
+    #[command(flatten)]
+    lib: LibArg,
+    #[arg(value_name = "KEY", add = ArgValueCandidates::new(key_candidates))]
+    key: String,
+    #[arg(long, value_name = "ID")]
+    pdf: Option<String>,
+}
+
+#[derive(clap::Args)]
+pub struct FetchArgs {
+    #[command(flatten)]
+    lib: LibArg,
+    #[arg(value_name = "KEY", add = ArgValueCandidates::new(key_candidates))]
+    keys: Vec<String>,
+    #[arg(long, value_name = "LOCATION")]
+    to: Option<String>,
+    #[arg(long)]
+    no_window: bool,
+}
+
+#[derive(clap::Args)]
+pub struct GraphArgs {
+    #[command(flatten)]
+    lib: LibArg,
+    #[arg(value_name = "KEY", add = ArgValueCandidates::new(key_candidates))]
+    keys: Vec<String>,
+    #[arg(long, conflicts_with_all = ["tags", "column"])]
+    refresh: bool,
+    #[arg(long, conflicts_with = "column")]
+    tags: bool,
+    #[arg(long)]
+    column: Option<String>,
+}
+
+#[derive(clap::Args)]
+pub struct DiscoverArgs {
+    #[command(flatten)]
+    lib: LibArg,
+    #[arg(value_name = "DESCRIPTION")]
+    description: Vec<String>,
+    #[arg(long, value_name = "KEY", add = ArgValueCandidates::new(key_candidates))]
+    like: Vec<String>,
+    #[arg(long, value_name = "PROFILE")]
+    llm: Option<String>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+pub struct SummarizeArgs {
+    #[command(flatten)]
+    lib: LibArg,
+    #[arg(value_name = "KEY", add = ArgValueCandidates::new(key_candidates))]
+    keys: Vec<String>,
+    #[arg(long)]
+    table: Option<String>,
+    #[arg(long, value_name = "PROFILE")]
+    llm: Option<String>,
+    #[arg(long)]
+    overwrite: bool,
+}
 
 /// `println!` that returns an error instead of panicking when stdout is closed, as by `| head`.
 macro_rules! out {
     ($($arg:tt)*) => { writeln!(std::io::stdout(), $($arg)*)? };
 }
 
-struct Args {
-    pos: Vec<String>,
-    opts: HashMap<String, Vec<String>>,
-    flags: HashSet<String>,
-}
-
-impl Args {
-    fn parse(args: &[String], valued: &[&str], flags: &[&str]) -> Result<Args> {
-        let mut out = Args { pos: Vec::new(), opts: HashMap::new(), flags: HashSet::new() };
-        let mut it = args.iter();
-        while let Some(a) = it.next() {
-            if a == "--" {
-                out.pos.extend(it.by_ref().cloned());
-                break;
-            }
-            let Some(name) = a.strip_prefix("--") else {
-                out.pos.push(a.clone());
-                continue;
-            };
-            let (name, inline) = name.split_once('=').map_or((name, None), |(n, v)| (n, Some(v.to_string())));
-            if flags.contains(&name) && inline.is_none() {
-                out.flags.insert(name.into());
-            } else if valued.contains(&name) || name == "lib" {
-                let value = inline.or_else(|| it.next().cloned()).with_context(|| format!("--{name} needs a value"))?;
-                out.opts.entry(name.into()).or_default().push(value);
-            } else {
-                bail!("unknown option --{name}");
-            }
+impl Script {
+    fn lib(&self) -> Option<&Path> {
+        match self {
+            Self::Search(a) => a.lib.dir.as_deref(),
+            Self::Annotations(a) => a.lib.dir.as_deref(),
+            Self::Add(a) => a.lib.dir.as_deref(),
+            Self::New(a) => a.lib.dir.as_deref(),
+            Self::Delete(a) => a.lib.dir.as_deref(),
+            Self::Cite(a) => a.lib.dir.as_deref(),
+            Self::Export(a) => a.lib.dir.as_deref(),
+            Self::Attach(a) => a.lib.dir.as_deref(),
+            Self::Detach(a) => a.lib.dir.as_deref(),
+            Self::Fetch(a) => a.lib.dir.as_deref(),
+            Self::Cache(a) => a.lib.dir.as_deref(),
+            Self::Extract(a) => a.lib.dir.as_deref(),
+            Self::Graph(a) => a.lib.dir.as_deref(),
+            Self::Discover(a) => a.lib.dir.as_deref(),
+            Self::Summarize(a) => a.lib.dir.as_deref(),
+            Self::Sync(a) => a.dir.as_deref(),
         }
-        Ok(out)
-    }
-
-    fn opt(&self, name: &str) -> Option<&str> {
-        self.opts.get(name).and_then(|v| v.last()).map(String::as_str)
-    }
-
-    fn all(&self, name: &str) -> Vec<String> {
-        self.opts.get(name).cloned().unwrap_or_default()
-    }
-
-    fn flag(&self, name: &str) -> bool {
-        self.flags.contains(name)
     }
 }
 
-/// Runs `args` if it names a subcommand; `None` if it doesn't.
-pub fn run(args: &[String]) -> Option<Result<()>> {
-    let (command, valued, flags) = COMMANDS.iter().find(|(c, ..)| Some(*c) == args.first().map(String::as_str))?;
-    let result = Args::parse(&args[1..], valued, flags).and_then(|a| dispatch(command, a));
-    let closed = |e: &anyhow::Error| e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe);
-    Some(result.or_else(|e| if closed(&e) { Ok(()) } else { Err(e) }))
+/// Runs `script`; a closed stdout (as by `| head`) is not an error.
+pub fn run(script: Script) -> Result<()> {
+    dispatch(script).or_else(|e| {
+        if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) {
+            Ok(())
+        } else {
+            Err(e)
+        }
+    })
 }
 
-fn dispatch(command: &str, a: Args) -> Result<()> {
-    let dir = crate::library_dir(a.opts.get("lib").and_then(|v| v.last()))?;
+fn dispatch(script: Script) -> Result<()> {
+    let dir = crate::library_dir(script.lib())?;
     let dir = dir.canonicalize().unwrap_or(dir);
     let mut lib = crate::load_library(&dir)?;
     for (_, e) in &lib.unreadable {
@@ -120,27 +277,27 @@ fn dispatch(command: &str, a: Args) -> Result<()> {
     for warning in &lib.warnings {
         eprintln!("warning: {warning}");
     }
-    match command {
-        "search" => search(&lib, &a),
-        "annotations" => show_annotations(&lib, &dir, &a),
-        "add" => add(&mut lib, &dir, &a),
-        "new" => new(&lib, &dir, &a),
-        "delete" => {
-            let keys = keys(&lib, &a.pos)?;
+    match &script {
+        Script::Search(a) => search(&lib, a),
+        Script::Annotations(a) => show_annotations(&lib, &dir, a),
+        Script::Add(a) => add(&mut lib, &dir, a),
+        Script::New(a) => new(&lib, &dir, a),
+        Script::Delete(a) => {
+            let keys = keys(&lib, &a.keys)?;
             let effects = keys.iter().map(|k| lib.delete(k)).collect::<Result<Vec<_>>>()?;
             yeda_fs::apply(&dir, effects.concat())?;
             eprintln!("deleted {}", keys.join(", "));
             Ok(())
         }
-        "cite" => {
-            let refs = refs(&lib, &a.pos)?;
-            write!(std::io::stdout(), "{}", ops::cite_text(&lib, &dir, &refs, a.opt("format").unwrap_or_default())?.0)?;
+        Script::Cite(a) => {
+            let refs = refs(&lib, &a.keys)?;
+            write!(std::io::stdout(), "{}", ops::cite_text(&lib, &dir, &refs, a.format.as_deref().unwrap_or_default())?.0)?;
             Ok(())
         }
-        "export" => {
-            let table = a.pos.first().context("name the table")?;
+        Script::Export(a) => {
+            let table = &a.table;
             let (csv, n) = tables::export_csv(&lib, table)?;
-            match a.pos.get(1) {
+            match &a.file {
                 Some(path) => {
                     let path = ops::expand_home(path);
                     std::fs::write(&path, csv).with_context(|| path.display().to_string())?;
@@ -150,28 +307,52 @@ fn dispatch(command: &str, a: Args) -> Result<()> {
             }
             Ok(())
         }
-        "attach" => attach(&lib, &dir, &a),
-        "detach" => detach(&lib, &dir, &a),
-        "fetch" => fetch_pdfs(&mut lib, &dir, &a),
-        "cache" => cache(&lib, &a),
-        "extract" => {
-            for key in keys(&lib, &a.pos)? {
+        Script::Attach(a) => attach(&lib, &dir, a),
+        Script::Detach(a) => detach(&lib, &dir, a),
+        Script::Fetch(a) => fetch_pdfs(&mut lib, &dir, a),
+        Script::Cache(a) => cache(&lib, a),
+        Script::Extract(a) => {
+            for key in keys(&lib, &a.keys)? {
                 let r = &lib.refs[ops::ref_index(&lib, &key)?];
                 let n = ops::extract_annotations(&lib, &dir, r, &mut |effects| yeda_fs::apply(&dir, effects))?;
                 eprintln!("{key}: {n} annotations extracted");
             }
             Ok(())
         }
-        "graph" => graph(&mut lib, &dir, &a),
-        "discover" => discover(&lib, &a),
-        "summarize" => summarize(&mut lib, &dir, &a),
-        "sync" => {
+        Script::Graph(a) => graph(&mut lib, &dir, a),
+        Script::Discover(a) => discover(&lib, a),
+        Script::Summarize(a) => summarize(&mut lib, &dir, a),
+        Script::Sync(_) => {
             let report = crate::sync::run(&dir, None, &|line| eprintln!("{line}"))?;
             eprintln!("{report}");
             Ok(())
         }
-        _ => unreachable!(),
     }
+}
+
+/// Keys and titles from the default library.
+fn key_candidates() -> Vec<CompletionCandidate> {
+    let Ok(lib) = crate::library_dir(None).and_then(|d| crate::load_library(&d)) else { return Vec::new() };
+    lib.refs.into_iter().map(|r| CompletionCandidate::new(r.key).help(Some(r.title.into()))).collect()
+}
+
+fn sort_candidates() -> Vec<CompletionCandidate> {
+    SortField::ALL
+        .into_iter()
+        .filter_map(|f| match serde_json::to_value(f).ok()? {
+            Value::String(name) => Some(name),
+            _ => None,
+        })
+        .flat_map(|f| [format!("-{f}"), f])
+        .map(CompletionCandidate::new)
+        .collect()
+}
+
+fn format_candidates(current: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
+    let prefix = current.to_string_lossy();
+    let mut found: Vec<_> = ["bibtex", "ident", "style"].into_iter().filter(|f| f.starts_with(&*prefix)).map(CompletionCandidate::new).collect();
+    found.extend(PathCompleter::any().filter(|p| p.extension().is_some_and(|e| e == "csl") && p.is_file()).complete(current));
+    found
 }
 
 /// `args`, or the first word of each line of stdin when `args` is `-`; each must be a key in the library.
@@ -232,16 +413,16 @@ fn parse_sort(s: &str) -> Result<Sort> {
     Ok(Sort { field, descending })
 }
 
-fn search(lib: &Library, a: &Args) -> Result<()> {
-    let query = a.pos.join(" ");
-    let (filter, mut sort) = match a.opt("saved") {
+fn search(lib: &Library, a: &SearchArgs) -> Result<()> {
+    let query = a.query.join(" ");
+    let (filter, mut sort) = match a.saved.as_deref() {
         Some(name) => {
             let saved = lib.searches.get(name).with_context(|| format!("no saved search named '{name}'"))?;
             (Filter::Search(name.into(), saved.query.clone()), saved.order().unwrap_or_default())
         }
         None => (Filter::All, Sort::default()),
     };
-    if let Some(s) = a.opt("sort") {
+    if let Some(s) = a.sort.as_deref() {
         sort = parse_sort(s)?;
     }
     let mut searcher = Searcher::new();
@@ -254,7 +435,7 @@ fn search(lib: &Library, a: &Args) -> Result<()> {
     let mut visible = browse::visible(&mut searcher, lib, &filter, &query);
     browse::sort(lib, &mut visible, sort);
     let found = visible.iter().map(|&i| &lib.refs[i]);
-    if a.flag("json") {
+    if a.json {
         return print_json(&Value::Array(found.map(ref_json).collect()));
     }
     for r in found {
@@ -276,8 +457,8 @@ fn index_text(lib: &Library, searcher: &mut Searcher) {
     }
 }
 
-fn show_annotations(lib: &Library, dir: &Path, a: &Args) -> Result<()> {
-    let [key] = &a.pos[..] else { bail!("name one reference by its key") };
+fn show_annotations(lib: &Library, dir: &Path, a: &AnnotationsArgs) -> Result<()> {
+    let key = &a.key;
     let r = &lib.refs[ops::ref_index(lib, key)?];
     let mut out = Vec::new();
     for pdf in &r.pdfs {
@@ -285,7 +466,7 @@ fn show_annotations(lib: &Library, dir: &Path, a: &Args) -> Result<()> {
         let folder = dir.join(library::pdf_annotations_dir(key, pdf));
         for an in ops::load_annotations(dir, key, pdf) {
             let image = an.image.as_ref().map(|i| folder.join(i));
-            if a.flag("json") {
+            if a.json {
                 let mut v = serde_json::to_value(&an)?;
                 v["pdf"] = pdf.id.clone().into();
                 v["file"] = file.to_string_lossy().into();
@@ -298,25 +479,24 @@ fn show_annotations(lib: &Library, dir: &Path, a: &Args) -> Result<()> {
             }
         }
     }
-    if a.flag("json") {
+    if a.json {
         print_json(&Value::Array(out))?;
     }
     Ok(())
 }
 
-fn add(lib: &mut Library, dir: &Path, a: &Args) -> Result<()> {
-    anyhow::ensure!(!a.pos.is_empty(), "give a DOI, arXiv ID or ISBN");
-    let ids: Vec<String> = a.pos.iter().flat_map(|p| yeda_core::ids::split_ids(p)).map(String::from).collect();
-    let tags = a.all("tag");
+fn add(lib: &mut Library, dir: &Path, a: &AddArgs) -> Result<()> {
+    let ids = a.ids.iter().flat_map(|p| yeda_core::ids::split_ids(p));
+    let tags = &a.tag;
     let mut failed = 0;
     for id in ids {
         let result = (|| -> Result<(String, bool)> {
-            let mut r = yeda_net::wand::fetch(&id)?;
+            let mut r = yeda_net::wand::fetch(id)?;
             if let Some(x) = r.doi.as_deref().and_then(|d| lib.find_doi(d)) {
                 let key = x.key.clone();
                 if !tags.is_empty() {
                     let mut x = x.clone();
-                    if x.add_tags(&tags) {
+                    if x.add_tags(tags) {
                         yeda_fs::apply(dir, [lib.save(&x)?])?;
                         *lib.refs.iter_mut().find(|r| r.key == key).unwrap() = x;
                     }
@@ -324,8 +504,8 @@ fn add(lib: &mut Library, dir: &Path, a: &Args) -> Result<()> {
                 return Ok((key, true));
             }
             r.key = lib.unique_key(&r);
-            r.collections = a.opt("to").map(String::from).into_iter().collect();
-            r.add_tags(&tags);
+            r.collections = a.to.iter().cloned().collect();
+            r.add_tags(tags);
             yeda_fs::apply(dir, [lib.save(&r)?])?;
             let key = r.key.clone();
             lib.refs.push(r);
@@ -347,26 +527,27 @@ fn add(lib: &mut Library, dir: &Path, a: &Args) -> Result<()> {
     Ok(())
 }
 
-fn new(lib: &Library, dir: &Path, a: &Args) -> Result<()> {
-    let title = a.opt("title").filter(|t| !t.trim().is_empty()).context("give it a --title")?;
+fn new(lib: &Library, dir: &Path, a: &NewArgs) -> Result<()> {
+    let title = a.title.trim();
+    anyhow::ensure!(!title.is_empty(), "give it a --title");
     let mut r = Ref {
-        kind: a.opt("type").map_or("article".into(), str::to_lowercase),
-        title: title.trim().into(),
-        authors: a.opt("authors").unwrap_or_default().split(';').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
-        year: a.opt("year").map(|y| y.parse().context("the year is a number")).transpose()?,
-        doi: a.opt("doi").map(str::to_lowercase),
-        collections: a.opt("to").map(String::from).into_iter().collect(),
+        kind: a.kind.as_deref().map_or_else(|| "article".into(), str::to_lowercase),
+        title: title.into(),
+        authors: a.authors.as_deref().unwrap_or_default().split(';').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect(),
+        year: a.year.as_deref().map(|y| y.parse().context("the year is a number")).transpose()?,
+        doi: a.doi.as_deref().map(str::to_lowercase),
+        collections: a.to.iter().cloned().collect(),
         ..Default::default()
     };
     if let Some(x) = r.doi.as_deref().and_then(|d| lib.find_doi(d)) {
         bail!("{} has this DOI already", x.key);
     }
-    for k in crate::setup::EXTRAS {
-        if let Some(v) = a.opt(k) {
-            r.extra.insert(k.into(), v.into());
+    for (k, v) in [("url", &a.url), ("journal", &a.journal), ("publisher", &a.publisher), ("abstract", &a.r#abstract)] {
+        if let Some(v) = v {
+            r.extra.insert(k.into(), toml::Value::String(v.clone()));
         }
     }
-    r.add_tags(&a.all("tag"));
+    r.add_tags(&a.tag);
     r.key = lib.unique_key(&r);
     yeda_fs::apply(dir, [lib.save(&r)?])?;
     out!("{}", r.key);
@@ -374,9 +555,9 @@ fn new(lib: &Library, dir: &Path, a: &Args) -> Result<()> {
 }
 
 /// The location named by `--to`, else `fallback`, else the only one there is; with its remote secret.
-fn location(lib: &Library, a: &Args, fallback: Option<&String>) -> Result<(String, Option<String>)> {
+fn location(lib: &Library, to: Option<&str>, fallback: Option<&String>) -> Result<(String, Option<String>)> {
     let names: Vec<&String> = lib.locations.keys().chain(lib.remotes.keys()).collect();
-    let location = match (a.opt("to"), fallback, names.as_slice()) {
+    let location = match (to, fallback, names.as_slice()) {
         (Some(l), ..) => l.to_string(),
         (None, Some(l), _) => l.clone(),
         (None, None, [only]) => only.to_string(),
@@ -387,21 +568,21 @@ fn location(lib: &Library, a: &Args, fallback: Option<&String>) -> Result<(Strin
     Ok((location, password))
 }
 
-fn attach(lib: &Library, dir: &Path, a: &Args) -> Result<()> {
-    let [key, file] = &a.pos[..] else { bail!("usage: yeda attach <key> <file.pdf> [--to <location>]") };
+fn attach(lib: &Library, dir: &Path, a: &AttachArgs) -> Result<()> {
+    let key = &a.key;
     let r = &lib.refs[ops::ref_index(lib, key)?];
-    let (location, password) = location(lib, a, None)?;
-    let r = ops::attach_file(lib, r, &ops::expand_home(file), &location, password.as_deref())?;
+    let (location, password) = location(lib, a.to.as_deref(), None)?;
+    let r = ops::attach_file(lib, r, &ops::expand_home(&a.file), &location, password.as_deref())?;
     yeda_fs::apply(dir, [lib.save(&r)?])?;
     let pdf = r.pdfs.last().unwrap();
     eprintln!("attached {}:{} as PDF {}", pdf.location, pdf.path, pdf.id);
     Ok(())
 }
 
-fn detach(lib: &Library, dir: &Path, a: &Args) -> Result<()> {
-    let [key] = &a.pos[..] else { bail!("name one reference by its key") };
+fn detach(lib: &Library, dir: &Path, a: &DetachArgs) -> Result<()> {
+    let key = &a.key;
     let mut r = lib.refs[ops::ref_index(lib, key)?].clone();
-    let pdf = match (a.opt("pdf"), r.pdfs.as_slice()) {
+    let pdf = match (a.pdf.as_deref(), r.pdfs.as_slice()) {
         (Some(id), pdfs) => pdfs.iter().find(|p| p.id == id).with_context(|| format!("{key} has no PDF {id}"))?,
         (None, []) => bail!("{key} has no PDF"),
         (None, [only]) => only,
@@ -414,11 +595,11 @@ fn detach(lib: &Library, dir: &Path, a: &Args) -> Result<()> {
     Ok(())
 }
 
-fn fetch_pdfs(lib: &mut Library, dir: &Path, a: &Args) -> Result<()> {
-    let keys = keys(lib, &a.pos)?;
-    let (location, password) = location(lib, a, lib.fulltext.location.clone().as_ref())?;
+fn fetch_pdfs(lib: &mut Library, dir: &Path, a: &FetchArgs) -> Result<()> {
+    let keys = keys(lib, &a.keys)?;
+    let (location, password) = location(lib, a.to.as_deref(), lib.fulltext.location.as_ref())?;
     let refs: Vec<&Ref> = keys.iter().filter_map(|k| lib.get(k)).collect();
-    let request = ops::fetch_request(lib, refs, !a.flag("no-window"), None);
+    let request = ops::fetch_request(lib, refs, !a.no_window, None);
     anyhow::ensure!(!request.items.is_empty(), "they already have PDFs");
     let mut failed = 0;
     for msg in fetch::spawn(request) {
@@ -457,8 +638,8 @@ fn fetch_pdfs(lib: &mut Library, dir: &Path, a: &Args) -> Result<()> {
     Ok(())
 }
 
-fn cache(lib: &Library, a: &Args) -> Result<()> {
-    let refs: Vec<Ref> = if a.pos.is_empty() { lib.refs.clone() } else { refs(lib, &a.pos)? };
+fn cache(lib: &Library, a: &RefsArgs) -> Result<()> {
+    let refs: Vec<Ref> = if a.keys.is_empty() { lib.refs.clone() } else { refs(lib, &a.keys)? };
     let pdfs: Vec<_> = refs.iter().flat_map(|r| &r.pdfs).filter_map(|p| Some((lib.remote_pdf(p)?, lib.pdf_path(p).ok()?))).collect();
     let mut passwords: HashMap<String, String> = HashMap::new();
     let mut failed = 0;
@@ -482,10 +663,10 @@ fn cache(lib: &Library, a: &Args) -> Result<()> {
     Ok(())
 }
 
-fn graph(lib: &mut Library, dir: &Path, a: &Args) -> Result<()> {
-    let refs = refs(lib, &a.pos)?;
-    if a.flag("tags") || a.opt("column").is_some() {
-        let clusters = ops::clusters(lib, refs.iter().collect(), a.opt("column"))?;
+fn graph(lib: &mut Library, dir: &Path, a: &GraphArgs) -> Result<()> {
+    let refs = refs(lib, &a.keys)?;
+    if a.tags || a.column.is_some() {
+        let clusters = ops::clusters(lib, refs.iter().collect(), a.column.as_deref())?;
         let labels: Vec<Value> = clusters
             .nodes
             .iter()
@@ -506,7 +687,7 @@ fn graph(lib: &mut Library, dir: &Path, a: &Args) -> Result<()> {
         settings: lib.graph.clone(),
         cache: lib.cache.clone().unwrap_or_else(std::env::temp_dir),
         key,
-        refresh: a.flag("refresh"),
+        refresh: a.refresh,
         explored: Vec::new(),
         opened: Vec::new(),
     };
@@ -558,14 +739,14 @@ fn llm_key(b: &yeda_core::llm::Bound) -> Result<Option<String>> {
     Ok(key)
 }
 
-fn discover(lib: &Library, a: &Args) -> Result<()> {
-    let prompt = a.pos.join(" ");
-    let like = a.all("like");
-    for k in &like {
+fn discover(lib: &Library, a: &DiscoverArgs) -> Result<()> {
+    let prompt = a.description.join(" ");
+    let like = &a.like;
+    for k in like {
         ops::ref_index(lib, k)?;
     }
     anyhow::ensure!(!prompt.trim().is_empty() || !like.is_empty(), "describe what to look for, or name references with --like");
-    let (name, profile) = lib.llm_profile(LlmFeature::Discover, a.opt("llm"))?;
+    let (name, profile) = lib.llm_profile(LlmFeature::Discover, a.llm.as_deref())?;
     let key = llm_key(&profile)?;
     let from: Vec<Ref> = like.iter().filter_map(|k| lib.get(k)).cloned().collect();
     let mut keys = std::collections::HashMap::new();
@@ -596,7 +777,7 @@ fn discover(lib: &Library, a: &Args) -> Result<()> {
     if let Some(note) = note {
         eprintln!("note: {note}");
     }
-    if a.flag("json") {
+    if a.json {
         let found: Vec<Value> = found
             .iter()
             .map(|c| {
@@ -616,12 +797,12 @@ fn discover(lib: &Library, a: &Args) -> Result<()> {
     Ok(())
 }
 
-fn summarize(lib: &mut Library, dir: &Path, a: &Args) -> Result<()> {
-    let keys = keys(lib, &a.pos)?;
-    let table_name = ops::table_name(lib, a.opt("table"))?;
+fn summarize(lib: &mut Library, dir: &Path, a: &SummarizeArgs) -> Result<()> {
+    let keys = keys(lib, &a.keys)?;
+    let table_name = ops::table_name(lib, a.table.as_deref())?;
     let table = lib.tables[&table_name].clone();
-    let (profile_name, profile) = lib.llm_profile(LlmFeature::Summarize, a.opt("llm"))?;
-    let overwrite = a.flag("overwrite");
+    let (profile_name, profile) = lib.llm_profile(LlmFeature::Summarize, a.llm.as_deref())?;
+    let overwrite = a.overwrite;
     let mut jobs = Vec::new();
     for key in &keys {
         let r = &lib.refs[ops::ref_index(lib, key)?];
@@ -668,13 +849,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_options_flags_and_sort() {
-        let args: Vec<String> = ["a", "--to", "x", "--json", "--llm=c", "--", "--b"].map(String::from).to_vec();
-        let a = Args::parse(&args, &["to", "llm"], &["json"]).unwrap();
-        assert_eq!(a.pos, ["a", "--b"]);
-        assert_eq!((a.opt("to"), a.opt("llm"), a.flag("json")), (Some("x"), Some("c"), true));
-        assert!(Args::parse(&["--nope".into()], &[], &[]).is_err());
-        assert!(Args::parse(&["--to".into()], &["to"], &[]).is_err());
+    fn parses_sort() {
         assert_eq!(parse_sort("-year").unwrap(), Sort { field: SortField::Year, descending: true });
         assert!(parse_sort("bogus").is_err());
     }
