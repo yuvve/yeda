@@ -51,6 +51,7 @@ One row per paper, one column per question, filled in by an LLM (`:summarize`). 
 - **Critique:** `:critic` has an LLM review the selected paper and check its references; the findings show in the reader as a separate, read-only set of annotations.
 - **Sync:** the library through git (`:sync`).
 - **Script:** most commands run without the TUI and pipe keys: `yeda search coll:thesis | yeda cite - --format apa`.
+- **Complete:** Tab completes subcommands, options and citation keys: add `source <(yeda completions bash)` to `~/.bashrc` (`zsh` likewise in `~/.zshrc`), or `yeda completions fish | source` to fish's `config.fish`.
 
 Every action is a command with a rebindable key: [keys and commands](yeda-tui/KEYS.md), [the reader's keys](yeda-tui/../yeda-reader/KEYS.md). Inside yeda, `?` lists them and `:help` is the guide. LLM providers, secrets, PDF locations and the library format are in [CONFIG.md](yeda-tui/../CONFIG.md).
 

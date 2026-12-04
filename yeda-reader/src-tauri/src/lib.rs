@@ -135,37 +135,39 @@ fn save_image(current: State<Current>, request: Request) -> Result<(), String> {
     current.with(|doc| Ok(yeda_fs::write_atomic(&image_path(doc, id)?, &png)?))
 }
 
-const USAGE: &str = "usage: yeda-reader <file.pdf> [--annotations <dir>] [--page N]";
+/// A PDF to open in the reader.
+#[derive(clap::Args)]
+pub struct ReadArgs {
+    /// The PDF file
+    #[arg(value_hint = clap::ValueHint::FilePath)]
+    pub pdf: PathBuf,
+    /// Folder for its annotations [default: <file.pdf>.annotations]
+    #[arg(long, value_name = "DIR", value_hint = clap::ValueHint::DirPath)]
+    pub annotations: Option<PathBuf>,
+    /// Page to open at
+    #[arg(long, value_name = "N")]
+    pub page: Option<u32>,
+}
 
-fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Doc, String> {
-    let mut pdf = None;
-    let mut annotations = None;
-    let mut page = None;
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--annotations" => annotations = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
-            "--page" => {
-                let n = args.next().ok_or(USAGE)?;
-                page = Some(n.parse().map_err(|_| format!("invalid page: {n}"))?);
-            }
-            _ if pdf.is_none() && !arg.starts_with("--") => pdf = Some(PathBuf::from(arg)),
-            _ => return Err(USAGE.into()),
-        }
-    }
-    let doc = Doc::with_sidecar(pdf.ok_or(USAGE)?, page);
-    Ok(Doc { annotations: annotations.unwrap_or(doc.annotations), ..doc })
+#[derive(clap::Parser)]
+#[command(name = "yeda-reader", about = "yeda's PDF reader and annotator")]
+struct Cli {
+    #[command(flatten)]
+    read: ReadArgs,
+}
+
+fn doc(args: ReadArgs) -> Doc {
+    let doc = Doc::with_sidecar(args.pdf, args.page);
+    Doc { annotations: args.annotations.unwrap_or(doc.annotations), ..doc }
 }
 
 pub fn run() {
-    run_with(std::env::args().skip(1))
+    run_with(<Cli as clap::Parser>::parse().read)
 }
 
-/// Runs the reader with these command-line arguments (without the program name).
-pub fn run_with(args: impl Iterator<Item = String>) {
-    let doc = parse_args(args).unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(2);
-    });
+/// Runs the reader on the PDF in `args`.
+pub fn run_with(args: ReadArgs) {
+    let doc = doc(args);
     let current = Current::default();
     current.open(doc);
     tauri::Builder::default()
@@ -182,10 +184,12 @@ mod tests {
 
     #[test]
     fn sidecar_defaults_next_to_pdf() {
-        let doc = parse_args(["a/b.pdf".to_string(), "--page".into(), "3".into()].into_iter()).unwrap();
-        assert_eq!(doc.annotations, Path::new("a/b.pdf.annotations"));
-        assert_eq!(doc.page, Some(3));
-        let doc = parse_args(["b.pdf".to_string(), "--annotations".into(), "lib/annotations/k".into()].into_iter()).unwrap();
-        assert_eq!(doc.annotations, Path::new("lib/annotations/k"));
+        use clap::Parser;
+
+        let parsed = doc(Cli::try_parse_from(["yeda-reader", "a/b.pdf", "--page", "3"]).unwrap().read);
+        assert_eq!(parsed.annotations, Path::new("a/b.pdf.annotations"));
+        assert_eq!(parsed.page, Some(3));
+        let parsed = doc(Cli::try_parse_from(["yeda-reader", "b.pdf", "--annotations", "lib/annotations/k"]).unwrap().read);
+        assert_eq!(parsed.annotations, Path::new("lib/annotations/k"));
     }
 }

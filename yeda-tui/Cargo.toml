@@ -18,6 +18,8 @@ yeda-net = { workspace = true }
 yeda-reader = { workspace = true }
 yeda-secrets = { workspace = true }
 anyhow = "1.0.104"
+clap = { version = "4.6.10", features = ["derive"] }
+clap_complete = { version = "4.6.12", features = ["unstable-dynamic"] }
 dirs = "7.0.0"
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 ratatui = "0.30.2"
