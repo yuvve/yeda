@@ -54,12 +54,12 @@ pub fn cite_text(lib: &Library, dir: &Path, refs: &[Ref], format: &str) -> Resul
     Ok((cite::export(refs, &format, read)?, format))
 }
 
-/// Copies `file` to a local location, or uploads it to a remote one keeping a cached copy;
+/// Copies `file` to a local folder, or uploads it and keeps a cached copy;
 /// returns `r` pointing at it, not yet saved.
-pub fn attach_file(lib: &Library, r: &Ref, file: &Path, location: &str, password: Option<&str>) -> Result<Ref> {
+pub fn attach_file(lib: &Library, r: &Ref, file: &Path, storage: &str, password: Option<&str>) -> Result<Ref> {
     let bytes = fs::read(file).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
     let mut r = r.clone();
-    let pdf = lib.attach(&r, location, &file.to_string_lossy())?;
+    let pdf = lib.attach(&r, storage, &file.to_string_lossy())?;
     let path = lib.pdf_path(&pdf)?;
     yeda_fs::write_atomic(&path, &bytes)?;
     if let (Some(remote), Some(password)) = (lib.remote_pdf(&pdf), password) {
@@ -71,8 +71,7 @@ pub fn attach_file(lib: &Library, r: &Ref, file: &Path, location: &str, password
     Ok(r)
 }
 
-/// Copies `pdf` to `target`, which is already in another location. `source_secret` and
-/// `target_secret` are the sign-ins of the two locations, for the remote ones.
+/// Copies `pdf` to `target` using `source_secret` and `target_secret` for remote transfers.
 pub fn copy_pdf(lib: &Library, pdf: &Pdf, target: &Pdf, source_secret: Option<&str>, target_secret: Option<&str>) -> Result<()> {
     let bytes = match lib.remote_pdf(pdf) {
         Some(remote) => yeda_net::remote::download(remote.remote, source_secret.unwrap_or_default(), &remote.path)?.0,
@@ -97,9 +96,9 @@ pub fn copy_pdf(lib: &Library, pdf: &Pdf, target: &Pdf, source_secret: Option<&s
 pub fn migrate(lib: &Library, from: &str, to: &str, from_secret: Option<&str>, to_secret: Option<&str>) -> Result<(Vec<Ref>, usize)> {
     let mut updated = Vec::new();
     let mut moved = 0;
-    for r in lib.refs.iter().filter(|r| r.pdfs.iter().any(|p| p.location == from)) {
+    for r in lib.refs.iter().filter(|r| r.pdfs.iter().any(|p| p.storage == from)) {
         let mut r = r.clone();
-        let todo: Vec<Pdf> = r.pdfs.iter().filter(|p| p.location == from).cloned().collect();
+        let todo: Vec<Pdf> = r.pdfs.iter().filter(|p| p.storage == from).cloned().collect();
         for pdf in todo {
             // attach names the copy `<citekey>/<file>` and gives it a new id; the id has to stay.
             let target = Pdf { id: pdf.id.clone(), ..lib.attach(&r, to, &pdf.path)? };
@@ -114,21 +113,21 @@ pub fn migrate(lib: &Library, from: &str, to: &str, from_secret: Option<&str>, t
     Ok((updated, moved))
 }
 
-/// Sets `[locations.<name>]` in this device's config to the local folder `path`, making the folder.
-/// A new location is appended, so the file's comments stay; changing one rewrites the file.
-pub fn save_device_location(config: &Path, name: &str, path: &str) -> Result<()> {
+/// Sets `[storage.<name>]` in this device's config to the local folder `path`, making the folder.
+/// New entries are appended to preserve comments; changing an entry rewrites the file.
+pub fn save_device_storage(config: &Path, name: &str, path: &str) -> Result<()> {
     let folder = expand_home(path);
     fs::create_dir_all(&folder).map_err(|e| anyhow::anyhow!("{}: {e}", folder.display()))?;
     crate::sync::write_new(&folder.join(".stignore"), "*.tmp\n")?;
     let text = fs::read_to_string(config).unwrap_or_default();
     let mut device: toml::Table = toml::from_str(&text).context("device config")?;
-    let known = device.get("locations").and_then(|l| l.get(name)).is_some();
-    let locations = yeda_core::library::config_section(&mut device, "locations")?;
-    locations.insert(name.into(), yeda_core::library::local_location(path));
+    let known = device.get("storage").and_then(|l| l.get(name)).is_some();
+    let storage = yeda_core::library::config_section(&mut device, "storage")?;
+    storage.insert(name.into(), yeda_core::library::local_storage(path));
     let written = if known {
         toml::to_string(&device)?
     } else {
-        let only = toml::Table::from_iter([("locations".to_string(), toml::Value::Table(toml::Table::from_iter([(name.to_string(), yeda_core::library::local_location(path))])))]);
+        let only = toml::Table::from_iter([("storage".to_string(), toml::Value::Table(toml::Table::from_iter([(name.to_string(), yeda_core::library::local_storage(path))])))]);
         format!("{}{}{}", text, if text.is_empty() || text.ends_with("\n\n") { "" } else { "\n" }, toml::to_string(&only)?)
     };
     yeda_fs::write_atomic(config, written.as_bytes())?;
@@ -315,16 +314,16 @@ mod tests {
         fs::create_dir_all(a.join("smith2020")).unwrap();
         fs::write(a.join("smith2020/paper.pdf"), b"%PDF-a").unwrap();
         let shared = format!(
-            "[locations.a]\nkind = \"local\"\npath = \"{}\"\n\n[locations.b]\nkind = \"local\"\npath = \"{}\"\n",
+            "[storage.a]\nkind = \"local\"\npath = \"{}\"\n\n[storage.b]\nkind = \"local\"\npath = \"{}\"\n",
             a.display(),
             b.display()
         );
-        let refs = [("smith2020".to_string(), "title = \"A\"\n[[pdf]]\nid = \"1\"\nlocation = \"a\"\npath = \"smith2020/paper.pdf\"\n".to_string())];
+        let refs = [("smith2020".to_string(), "title = \"A\"\n[[pdf]]\nid = \"1\"\nstorage = \"a\"\npath = \"smith2020/paper.pdf\"\n".to_string())];
         let lib = Library::parse(Some(&shared), None, refs, None).unwrap();
         let (updated, moved) = migrate(&lib, "a", "b", None, None).unwrap();
         assert_eq!(moved, 1);
         let pdf = &updated[0].pdfs[0];
-        assert_eq!((pdf.id.as_str(), pdf.location.as_str(), pdf.path.as_str()), ("1", "b", "smith2020/paper.pdf"));
+        assert_eq!((pdf.id.as_str(), pdf.storage.as_str(), pdf.path.as_str()), ("1", "b", "smith2020/paper.pdf"));
         assert_eq!(fs::read(b.join("smith2020/paper.pdf")).unwrap(), b"%PDF-a");
         assert!(a.join("smith2020/paper.pdf").is_file());
         // A missing file fails the whole run, before any reference changes.
@@ -334,23 +333,23 @@ mod tests {
     }
 
     #[test]
-    fn a_device_location_keeps_the_comments_until_it_changes() {
+    fn a_device_storage_keeps_the_comments_until_it_changes() {
         let dir = std::env::temp_dir().join(format!("yeda-device-{}", std::process::id()));
         let config = dir.join("config.toml");
         fs::create_dir_all(&dir).unwrap();
         fs::write(&config, "# Settings for this device.\nlibrary = \"~/l\"\n").unwrap();
         let (a, b) = (dir.join("a"), dir.join("b"));
-        save_device_location(&config, "papers", a.to_str().unwrap()).unwrap();
+        save_device_storage(&config, "papers", a.to_str().unwrap()).unwrap();
         let text = fs::read_to_string(&config).unwrap();
         assert!(text.starts_with("# Settings for this device.\nlibrary = \"~/l\"\n"), "{text}");
         assert!(a.join(".stignore").is_file());
         let lib = Library::parse(None, Some(&text), [], None).unwrap_or_else(|e| panic!("{e:#}"));
-        assert_eq!(lib.locations["papers"], a);
+        assert_eq!(lib.folders["papers"], a);
 
-        save_device_location(&config, "papers", b.to_str().unwrap()).unwrap();
-        save_device_location(&config, "more", a.to_str().unwrap()).unwrap();
+        save_device_storage(&config, "papers", b.to_str().unwrap()).unwrap();
+        save_device_storage(&config, "more", a.to_str().unwrap()).unwrap();
         let lib = Library::parse(None, Some(&fs::read_to_string(&config).unwrap()), [], None).unwrap();
-        assert_eq!((lib.locations["papers"].clone(), lib.locations["more"].clone()), (b, a));
+        assert_eq!((lib.folders["papers"].clone(), lib.folders["more"].clone()), (b, a));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

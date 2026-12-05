@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use yeda_core::library::Dav;
 use yeda_core::search::Searcher;
 
-/// Where the PDFs go; `Nowhere` keeps imported ones in Zotero's storage, or sets no location yet.
+/// Where the PDFs go; `Nowhere` keeps imported ones in Zotero's storage, or sets no storage yet.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Dest {
     Folder,
@@ -118,7 +118,7 @@ impl Form {
     fn hint(&self) -> &'static str {
         match (FIELDS[self.sel].0, self.import) {
             (F::Library, false) => "the new library's folder: created if missing",
-            (F::Dest, false) => "where PDFs you add or fetch are kept; more locations can be added later",
+            (F::Dest, false) => "where PDFs you add or fetch are kept; more storage can be added later",
             (F::Folder, false) if self.dests()[self.dest].0 == Dest::Dropbox => "inside yeda's Dropbox app folder, as <citekey>/<file>; empty is its root",
             (F::Folder, false) => "where PDFs are kept, as <citekey>/<file>; created if missing",
             _ => FIELDS[self.sel].2,

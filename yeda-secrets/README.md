@@ -7,4 +7,4 @@ Keeps secrets (WebDAV passwords, Dropbox sign-ins, LLM API keys and OAuth tokens
 - **Linux:** the Secret Service, as served by GNOME Keyring, KWallet or KeePassXC. yeda only uses a provider that is already running; it never lets D-Bus start one, so no keyring prompt appears unasked.
 - **Android:** the Keystore.
 
-Entries have service `yeda`, and an account of `webdav:<user>@<url>`, `dropbox:<location>`, `provider:<name>:<url>`, `git:<remote url>` or `api:<service>`.
+Entries have service `yeda`, and an account of `webdav:<user>@<url>`, `dropbox:<storage>`, `provider:<name>:<url>`, `git:<remote url>` or `api:<service>`.

@@ -181,7 +181,7 @@ CITING  ( :cite [format] )
     [cite]
     format = "ieee"
 
-FETCHING PDFS  ( :fetch [location] )
+FETCHING PDFS  ( :fetch [storage] )
 
   For the selected or marked references without a PDF, :fetch tries, in order:
   an open-access copy (arXiv and others, found through OpenAlex), the
@@ -190,13 +190,13 @@ FETCHING PDFS  ( :fetch [location] )
   when the proxy asks, and click through where it stops (a bot check, a page
   without a PDF link). Its Fetch menu skips a paper or stops; with several
   proxies, it also tries the paper through the next one. Every PDF is
-  checked against the paper, then copied or uploaded to the location, as with
+  checked against the paper, then copied or uploaded to the storage, as with
   :attach. One from the window that is far longer than the paper (a whole
   issue?) stays in the downloads folder for :attach. The ones that fail are
   listed (:failed) and copied.
 
     [fulltext]
-    location = "papers"                                  # where PDFs go
+    storage = "papers"                                  # where PDFs go
     proxies = ["LTU", "home"]            # in order; a preset's name, or your own:
     # downloads = "~/yeda-downloads"   the window's own download folder
 
@@ -259,10 +259,10 @@ THE COMMAND LINE  ( : )
   list existing entries. Enter edits one, Ctrl-A opens a blank form, and /
   filters the list. Enter keeps the filter and Esc clears it. Press dd then y
   to delete the selected entry. PDFs, table data and credentials stay put.
-  Providers used by a profile and locations used by a PDF cannot be deleted.
+  Providers used by a profile and storage used by a PDF cannot be deleted.
 
-  In the storage list, * makes the selected location the default. A yellow
-  star marks the default location and the default LLM profile in their lists.
+  In the storage list, * makes the selected storage the default. A yellow
+  star marks the default storage and the default LLM profile in their lists.
   Set the default profile in :setup llm defaults. Deleting a default clears it.
 
   In the tag picker (t), Enter toggles the selected tag and Ctrl-A names
@@ -307,7 +307,7 @@ SECRETS  ( :secrets, :envvars )
   it in the secret store. A key is stored with its server's address, so it is
   only sent to the server it was entered for. Passwords, API keys and tokens
   only go to https:// servers, local ones included: LLM servers, WebDAV
-  locations, web search providers and library proxies with a plain http://
+  storage, web search providers and library proxies with a plain http://
   address are refused. LLM profiles bound to one provider share its key or
   OAuth credentials. Web search keys are optional.
 
@@ -321,17 +321,17 @@ SECRETS  ( :secrets, :envvars )
   finds no variable to send there:
 
     YEDA_KEY_<HOST>_<PORT>   LLM providers, OpenAlex, web search keys
-    YEDA_DAV_<HOST>_<PORT>   WebDAV locations
-    YEDA_DROPBOX_<NAME>      a Dropbox location's refresh token
+    YEDA_DAV_<HOST>_<PORT>   WebDAV storage
+    YEDA_DROPBOX_<NAME>      Dropbox refresh token for the named storage
 
   The host is uppercase, "." becomes "_" and "-" becomes "__"; the port is
   443 unless the address gives one. https://api.anthropic.com is
   YEDA_KEY_API_ANTHROPIC_COM_443.
 
-  <NAME> is the location's name, uppercase, with "-" as "__"; a Dropbox
-  location's variable is its own. Providers, or WebDAV locations, on the
-  same host share one variable. Give each an alias (letters and digits,
-  unique per host) in yeda.toml or in :setup, and
+  <NAME> is the storage name, uppercase, with "-" as "__"; each Dropbox
+  sign-in has its own variable. Providers or WebDAV entries on the same
+  host share one variable. Give each an alias (letters and digits, unique
+  per host) in yeda.toml or in :setup, and
   YEDA_KEY_<HOST>_<PORT>_ALIAS_<ALIAS> is theirs alone; it wins over the
   shared one:
 
@@ -428,9 +428,9 @@ RUNNING COMMANDS FROM A REQUEST  ( :do [--llm <profile>] <request> )
   and adds it to references already in the library too. :search <query>
   shows only the references a query
   matches, as typing it after the search key does. yeda refuses a plan
-  that names a table, location or profile you don't have, or a new tag
+  that names a table, storage or profile you don't have, or a new tag
   or identifier your request doesn't contain. The request, the collection,
-  tag, table and location names, and the titles of the marked (else
+  tag, table and storage names, and the titles of the marked (else
   selected) references go to the LLM server.
 
 FINDING PAPERS  ( :discover[!] [--like] [--llm <profile>] [what] )
@@ -552,26 +552,26 @@ MAIN WINDOW
 
 STORAGE  ( :setup storage )
 
-  PDFs are kept in locations, each a [locations.<name>] table with a kind:
+  Each [storage.<name>] table names a place to keep PDFs:
 
-    [locations.pdfs]
+    [storage.pdfs]
     kind = "local"
     path = "~/yeda-pdfs"
 
-    [locations.papers]
+    [storage.papers]
     kind = "webdav"
     url = "https://dav.example.com/pdfs/"
     user = "me"
 
-    [locations.box]
+    [storage.box]
     kind = "dropbox"
     folder = "pdfs"          # inside yeda's Dropbox app folder
 
-  :setup storage lists the locations, then opens a form: the location's name,
-  its kind (local, webdav or dropbox), the path, URL or folder, then the
-  sign-in. It tests the connection before saving, and makes the folder if it
-  is missing. A local location is saved in this device's config.toml, since its
-  path differs between devices; the others go in yeda.toml.
+  :setup storage lists the entries. Each form asks for a name, a kind
+  (local, webdav or dropbox), a path, URL or folder, and any sign-in.
+  yeda tests the connection before saving and makes the folder if needed.
+  Local folders go in this device's config.toml. WebDAV and Dropbox go in
+  yeda.toml.
 
     local    Only the path.
     webdav   User and password; the password goes in the secret store.
@@ -580,18 +580,18 @@ STORAGE  ( :setup storage )
              shows into Code and press Ctrl-S. yeda only sees its own app
              folder in Dropbox.
 
-  The Dropbox sign-in is kept in the secret store, one per location, and is
+  The Dropbox sign-in is kept in the secret store, one per storage, and is
   used again when the form is saved later; type signin in Code to sign in
   again. :secrets lists them and :cache downloads the remote PDFs.
 
-  :storage migrate <location> copies every PDF of the default location
-  ([fulltext] location in yeda.toml, else the only location) to <location>,
+  :storage migrate <storage> copies every PDF of the default storage
+  ([fulltext] storage in yeda.toml, else the only entry) to <storage>,
   keeping each PDF's id so its annotations stay with it, and then makes
-  <location> the default. The originals stay where they are. A failure stops
+  <storage> the default. The originals stay where they are. A failure stops
   it before yeda.toml or the references change; run it again to retry.
 
   yeda has a Dropbox app of its own. To use yours instead, register it once
-  and put its key in yeda.toml as client_id = "<App key>" on the location:
+  and put its key in yeda.toml as client_id = "<App key>" on the storage:
 
     1. dropbox.com/developers/apps: Create app, Scoped access, App folder.
     2. Permissions: files.metadata.read, files.content.read and
@@ -612,7 +612,7 @@ LIBRARIES  ( yeda init, yeda <dir> )
   Once the library is ready, yeda offers LLM setup. Choose a subscription
   sign-in or an API key, then choose a model to make it the default.
   Not now or Esc leaves the library open; use :setup llm later. Use
-  :setup storage to add PDF locations later.
+  :setup storage to add PDF storage later.
 
   Enter opens a field. In a picker, use Up/Down and Enter. Ctrl-S creates
   or imports the library; Esc quits without saving.
@@ -626,7 +626,7 @@ LIBRARIES  ( yeda init, yeda <dir> )
     library = "~/yeda"               # the default library
     reader = "default"               # yeda's own PDF reader
 
-    [locations.pdfs]                 # this device's folder for a location
+    [storage.pdfs]                  # this device's folder for pdfs
     kind = "local"
     path = "/mnt/papers"
 
@@ -643,7 +643,7 @@ ANNOTATIONS  ( A, x )
 
 SETUP  ( :setup, :config )
 
-  :setup lists LLM settings, storage locations, the OpenAlex key, web search,
+  :setup lists LLM settings, storage, the OpenAlex key, web search,
   library proxies and tables. Enter on LLM opens Providers, Profiles and Defaults.
   In a form, Enter edits a field and Ctrl-S saves. :config opens yeda.toml in
   $EDITOR; :config device opens this device's config.toml.
@@ -683,7 +683,7 @@ TRUST
   yeda.toml is trusted like code: whoever can write to the library's git
   remote or Syncthing folder decides which servers get LLM requests, which
   proxies the fetch window logs in to, and which WebDAV servers hold the
-  PDFs. A Dropbox location can only point at Dropbox.
+  PDFs. A Dropbox storage can only point at Dropbox.
   What they cannot get is a secret: each is stored with its server's
   address, so a changed address finds none and yeda asks for one,
   naming the server; read that name before answering. The status line also

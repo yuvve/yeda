@@ -177,7 +177,7 @@ fn details(r: &Ref, lib: &Library, hits: &[FieldHit], text_match: bool) -> Text<
     field(&mut rows, "tags", joined("tags", &r.tags, ", ", &|t| tag_style(lib, t)));
     field(&mut rows, "collections", joined("collections", &r.collections, ", ", &|_| Style::new()));
     for p in &r.pdfs {
-        field(&mut rows, "pdf", vec![Span::raw(format!("{}:{}", p.location, p.path))]);
+        field(&mut rows, "pdf", vec![Span::raw(format!("{}:{}", p.storage, p.path))]);
     }
     for (k, v) in &r.extra {
         field(&mut rows, k, single(k, v.as_str().map(String::from).unwrap_or_else(|| v.to_string())));
@@ -754,7 +754,7 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
     let what = match form.kind {
         crate::setup::Kind::Provider => "LLM › Provider",
         crate::setup::Kind::Llm => "LLM › Profile",
-        crate::setup::Kind::Storage => "Storage location",
+        crate::setup::Kind::Storage => "Storage",
         crate::setup::Kind::Search => "Saved search",
         crate::setup::Kind::Openalex => "OpenAlex API key",
         crate::setup::Kind::Reference => "New reference",
@@ -935,7 +935,7 @@ fn draw_setup_pick(f: &mut Frame, app: &App, main: Rect) {
     let Some(picker) = &app.setup_picker else { return };
     let (default, gutter) = match picker.kind {
         Kind::Llm => (app.lib.llm_defaults.default.as_deref(), "  "),
-        Kind::Storage => (app.lib.fulltext.location.as_deref(), "  "),
+        Kind::Storage => (app.lib.fulltext.storage.as_deref(), "  "),
         _ => (None, ""),
     };
     let width = picker.options.iter().map(|o| o.name.chars().count()).max().unwrap_or(0);
@@ -1395,7 +1395,7 @@ fn draw_pdf_pick(f: &mut Frame, app: &App, main: Rect) {
             let annotations = format!("  {n} annotation{}", if *n == 1 { "" } else { "s" });
             ListItem::new(vec![
                 Line::from(vec![Span::raw(pdf_name(pdf).to_string()).bold(), Span::raw(annotations).dim()]),
-                Line::from(format!("  {}:{}", pdf.location, pdf.path)).dim(),
+                Line::from(format!("  {}:{}", pdf.storage, pdf.path)).dim(),
             ])
         })
         .collect();

@@ -112,7 +112,7 @@ fn options(lib: &Library, head: &str) -> Vec<String> {
     }
     let Some((command, args)) = words.split_first() else { return command_names() };
     let tables = || lib.tables.keys().cloned().collect::<Vec<_>>();
-    let locations = || lib.locations.keys().chain(lib.remotes.keys()).cloned().collect::<Vec<_>>();
+    let storage = || lib.folders.keys().chain(lib.remotes.keys()).cloned().collect::<Vec<_>>();
     let mut options = match (command.trim_end_matches('!'), args.len()) {
         ("summarize", 0) | ("export", 0) => tables(),
         ("summarize", 1) => vec!["--llm".into()],
@@ -123,12 +123,12 @@ fn options(lib: &Library, head: &str) -> Vec<String> {
         ("table", 1) if args[0] == "rename" => tables(),
         ("graph", 0) => ["citations", "tags", "col", "close"].map(String::from).to_vec(),
         ("graph", 1) if args[0] == "col" => lib.tables.values().flat_map(|t| t.columns.clone()).collect(),
-        ("fetch", 0) | ("attach", 1) => locations(),
+        ("fetch", 0) | ("attach", 1) => storage(),
         ("setup", 0) => ["llm", "openalex", "proxy", "storage", "table", "web-search"].map(String::from).to_vec(),
         ("setup", 1) if args[0] == "llm" => ["defaults", "profiles", "providers"].map(String::from).to_vec(),
         ("config", 0) => ["device", "library"].map(String::from).to_vec(),
         ("storage", 0) => ["migrate"].map(String::from).to_vec(),
-        ("storage", 1) if args[0] == "migrate" => locations(),
+        ("storage", 1) if args[0] == "migrate" => storage(),
         ("cite", 0) => ["bibtex", "ident"].into_iter().chain(cite::style_names()).map(String::from).collect(),
         _ => Vec::new(),
     };

@@ -15,5 +15,5 @@ url = "http://dx.doi.org/10.18653/v1/N19-1423"
 
 [[pdf]]
 id = "1"
-location = "papers"
+storage = "papers"
 path = "devlin2019/devlin2019.pdf"
