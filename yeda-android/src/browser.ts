@@ -119,6 +119,10 @@ const STYLE = `
 .yeda .annotation img { max-width: 100%; border: 1px solid #000; }
 .yeda .dim { opacity: 0.5; }
 .yeda h2 { font-size: 20px; margin: 8px 0; }
+.yeda .suggest { position: relative; display: inline-block; }
+.yeda .suggestions { position: absolute; left: 0; right: 0; top: 100%; z-index: 1; background: #fff;
+	border: 2px solid #000; border-top: none; max-height: 40vh; overflow: auto; }
+.yeda .suggestions li { padding: 10px 14px; }
 `;
 
 const GLYPHS: Record<string, string> = { 'New': '✦', 'To Read': '○', 'In Progress': '◐', 'Read': '●', 'Not Reading': '✕' };
@@ -193,7 +197,24 @@ export function showBrowser(openReader: () => void): () => boolean {
 	};
 	const all = (kind: 'tag' | 'collection') =>
 		overview.sidebar.flatMap(e => (e.filter.kind === kind ? [e.filter.value] : []));
-	const datalist = (id: string, values: string[]) => h('datalist', { id }, ...values.map(v => h('option', { value: v })));
+	// Android WebView can leave a native suggestion popup on screen after its input is gone.
+	const suggestInput = (values: string[], props: Record<string, unknown> = {}) => {
+		const input = h('input', { autocomplete: 'off', ...props });
+		const list = h('ul', { className: 'suggestions', hidden: true });
+		const update = () => {
+			const typed = input.value.trim().toLowerCase();
+			const matches = values.filter(v => v !== input.value && v.toLowerCase().includes(typed));
+			list.replaceChildren(...matches.map(v => h('li', {
+				onmousedown: (e: Event) => e.preventDefault(),
+				onclick: () => { input.value = v; list.hidden = true; },
+			}, v)));
+			list.hidden = matches.length === 0;
+		};
+		input.addEventListener('focus', update);
+		input.addEventListener('input', update);
+		input.addEventListener('blur', () => list.hidden = true);
+		return [input, h('span', { className: 'suggest' }, input, list)] as const;
+	};
 
 	async function refresh() {
 		overview = await invoke<Overview>('refresh');
@@ -220,10 +241,11 @@ export function showBrowser(openReader: () => void): () => boolean {
 		const suggestions = await invoke<Record<string, string[]>>('filter_suggestions');
 		const known = new Set(overview.filter_fields.map(([f]) => f));
 		const kept = parsed.fields.filter(([f]) => !known.has(f));
-		const inputs = overview.filter_fields.map(([field, label]) => {
-			const input = h('input', { value: parsed.fields.find(([f]) => f === field)?.[1] ?? '' });
-			input.setAttribute('list', `yeda-${field}`);
-			return [field, label, input] as const;
+		const inputs = overview.filter_fields.map(([name, label]) => {
+			const [input, field] = suggestInput(suggestions[name] ?? [], {
+				value: parsed.fields.find(([f]) => f === name)?.[1] ?? '',
+			});
+			return [name, label, input, field] as const;
 		});
 		const free = h('input', { value: parsed.free });
 		const apply = () => run(async () => {
@@ -232,9 +254,8 @@ export function showBrowser(openReader: () => void): () => boolean {
 			await showList();
 		});
 		show(h('h2', {}, 'Filter'),
-			h('table', {}, ...inputs.map(([, label, input]) => h('tr', {}, h('td', {}, label), h('td', {}, input))),
+			h('table', {}, ...inputs.map(([, label, , field]) => h('tr', {}, h('td', {}, label), h('td', {}, field))),
 				h('tr', {}, h('td', {}, 'Text'), h('td', {}, free))),
-			...overview.filter_fields.map(([field]) => datalist(`yeda-${field}`, suggestions[field] ?? [])),
 			h('div', { className: 'actions' }, button('Apply', apply), button('Cancel', () => run(showList))));
 	}
 
@@ -343,24 +364,20 @@ export function showBrowser(openReader: () => void): () => boolean {
 			await invoke('set_tags', { key, tags });
 			await reload();
 		});
-		const tagInput = h('input', { placeholder: 'Add tag' });
-		tagInput.setAttribute('list', 'yeda-tags');
+		const [tagInput, tagField] = suggestInput(all('tag'), { placeholder: 'Add tag' });
 		const tags = h('div', {}, ...r.tags.map((t) => {
 			const c = chip(t);
 			c.append(' ', h('button', { onclick: () => setTags(r.tags.filter(x => x !== t)) }, '×'));
 			return c;
-		}), tagInput, button('Add', () => tagInput.value.trim() && setTags([...r.tags, tagInput.value.trim()])),
-		datalist('yeda-tags', all('tag')));
+		}), tagField, button('Add', () => tagInput.value.trim() && setTags([...r.tags, tagInput.value.trim()])));
 
-		const collInput = h('input', { placeholder: 'Collection', value: r.collections[0] ?? '' });
-		collInput.setAttribute('list', 'yeda-collections');
+		const [collInput, collField] = suggestInput(all('collection'), { placeholder: 'Collection', value: r.collections[0] ?? '' });
 		const setCollection = (collection: string | null) => run(async () => {
 			await invoke('set_collection', { key, collection });
 			await reload();
 		});
-		const collection = h('div', {}, collInput, button('Move', () => setCollection(collInput.value.trim() || null)),
-			r.collections.length > 0 && button('Remove from collection', () => setCollection(null)),
-			datalist('yeda-collections', all('collection')));
+		const collection = h('div', {}, collField, button('Move', () => setCollection(collInput.value.trim() || null)),
+			r.collections.length > 0 && button('Remove from collection', () => setCollection(null)));
 
 		const fields: [string, unknown][] = [
 			['key', key], ['type', r.type], ['authors', r.authors.join('; ')], ['year', r.year], ['doi', r.doi],
