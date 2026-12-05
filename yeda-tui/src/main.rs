@@ -63,8 +63,8 @@ enum Action {
         zotero: PathBuf,
         #[arg(value_name = "LIBRARY_DIR", value_hint = clap::ValueHint::DirPath)]
         library: Option<PathBuf>,
-        /// Then copy the PDFs to this location
-        #[arg(long, value_name = "LOCATION")]
+        /// Then copy the PDFs to this storage
+        #[arg(long, value_name = "STORAGE")]
         pdfs_to: Option<String>,
     },
     /// Import a table from CSV
@@ -75,7 +75,7 @@ enum Action {
         #[arg(value_name = "LIBRARY_DIR", value_hint = clap::ValueHint::DirPath)]
         library: Option<PathBuf>,
     },
-    /// Copy every PDF from one location to another and point the references at the copies
+    /// Copy every PDF from one storage to another and point the references at the copies
     CopyPdfs {
         from: String,
         to: String,
@@ -120,12 +120,12 @@ fn init() -> Result<()> {
         println!("{}", import_zotero(&a.zotero, dir)?);
     }
     if a.dest != wizard::Dest::Nowhere {
-        const PDF_LOCATION: &str = "pdfs";
+        const PDF_STORAGE: &str = "pdfs";
         let mut lib = load_library(dir)?;
-        let location: toml::Value = match (&a.dav, a.dest) {
+        let storage: toml::Value = match (&a.dav, a.dest) {
             (Some((dav, _)), _) => toml::Table::from_iter([("kind".to_string(), "webdav".into()), ("url".to_string(), dav.url.clone().into()), ("user".to_string(), dav.user.clone().into())]).into(),
             (None, wizard::Dest::Dropbox) => {
-                let cloud = dropbox_sign_in(PDF_LOCATION, &a.folder)?;
+                let cloud = dropbox_sign_in(PDF_STORAGE, &a.folder)?;
                 toml::Table::from_iter([("kind".to_string(), "dropbox".into()), ("folder".to_string(), cloud.folder.into())]).into()
             }
             (None, _) => {
@@ -133,11 +133,11 @@ fn init() -> Result<()> {
                 if a.stignore {
                     sync::write_new(&a.folder.join(".stignore"), "*.tmp\n")?;
                 }
-                library::local_location(&a.folder.to_string_lossy())
+                library::local_storage(&a.folder.to_string_lossy())
             }
         };
         let effect = lib.update_config(|t| {
-            library::config_section(t, "locations")?.insert(PDF_LOCATION.into(), location);
+            library::config_section(t, "storage")?.insert(PDF_STORAGE.into(), storage);
             Ok(())
         })?;
         yeda_fs::apply(dir, vec![effect])?;
@@ -148,9 +148,9 @@ fn init() -> Result<()> {
             }
         }
         let lib = load_library(dir)?;
-        let sources: std::collections::BTreeSet<String> = lib.refs.iter().flat_map(|r| &r.pdfs).map(|p| p.location.clone()).filter(|l| *l != PDF_LOCATION).collect();
+        let sources: std::collections::BTreeSet<String> = lib.refs.iter().flat_map(|r| &r.pdfs).map(|p| p.storage.clone()).filter(|l| *l != PDF_STORAGE).collect();
         for from in sources {
-            copy_pdfs(&from, PDF_LOCATION, dir)?;
+            copy_pdfs(&from, PDF_STORAGE, dir)?;
         }
     }
     git_init(dir, a.git_remote.as_deref());
@@ -213,8 +213,8 @@ const CONFIG_TEMPLATE: &str = r#"# Settings for this device. Everything else goe
 # --annotations <dir>, and yeda sees only the annotations it saves in the PDF (x extracts them).
 # reader = "default"
 
-# This device's folders for the library's PDF locations.
-# [locations.zotero]
+# This device's folders for the library's PDF storage.
+# [storage.zotero]
 # kind = "local"
 # path = "~/Zotero/storage"
 
@@ -326,7 +326,7 @@ fn main() -> Result<()> {
             let lib = &library_dir(library.as_deref())?;
             println!("{}", import_zotero(&zotero, lib)?);
             if let Some(to) = pdfs_to {
-                copy_pdfs(ZOTERO_LOCATION, &to, lib)?;
+                copy_pdfs(ZOTERO_STORAGE, &to, lib)?;
             }
             Ok(())
         }
@@ -391,8 +391,8 @@ fn ask_password(label: &str) -> Result<String> {
     result.map(|()| password)
 }
 
-/// The location `import-zotero` creates for Zotero's storage folder.
-const ZOTERO_LOCATION: &str = "zotero";
+/// The storage `import-zotero` creates for Zotero's storage folder.
+const ZOTERO_STORAGE: &str = "zotero";
 
 /// A string setting `extensions.zotero.<name>` from Zotero's preferences.
 fn zotero_pref(name: &str) -> Option<String> {
@@ -415,7 +415,7 @@ fn zotero_webdav() -> Option<library::Dav> {
     Some(library::Dav { url, user: pref("username")?, alias: None })
 }
 
-/// What the secret store holds for the location `name`: a WebDAV password, asked for in the
+/// What the secret store holds for the storage `name`: a WebDAV password, asked for in the
 /// terminal when missing, or a cloud drive's sign-in, which only `:setup storage` can make.
 fn remote_secret(name: &str, remote: &library::Remote) -> Result<String> {
     match remote {
@@ -454,8 +454,8 @@ fn remember_password(dav: &library::Dav, password: &str) {
     KNOWN_PASSWORDS.lock().unwrap().insert(yeda_secrets::webdav_account(&dav.user, &dav.url), password.into());
 }
 
-/// Signs in to yeda's Dropbox app for a new location: prints the link, opens it, and asks for the
-/// code Dropbox shows. The sign-in goes to the secret store under the location's name.
+/// Signs in to yeda's Dropbox app for a new storage: prints the link, opens it, and asks for the
+/// code Dropbox shows. The sign-in goes to the secret store under the storage's name.
 fn dropbox_sign_in(name: &str, folder: &Path) -> Result<library::Cloud> {
     let cloud = library::Cloud { folder: folder.to_string_lossy().trim_matches('/').to_string(), client_id: None };
     let sign_in = yeda_net::dropbox::start(&cloud)?;
@@ -483,12 +483,12 @@ fn from_zotero_webdav(dav: &library::Dav, password: &str, path: &str) -> Result<
     Ok(bytes)
 }
 
-/// Copies every PDF at location `from` to location `to`, as `<citekey>/<file>`, and points the
+/// Copies every PDF at storage `from` to storage `to`, as `<citekey>/<file>`, and points the
 /// references at the copies. The originals stay where they are. For Zotero's storage folder, a
 /// file missing on disk is downloaded from Zotero's WebDAV, which is only read.
 fn copy_pdfs(from: &str, to: &str, dir: &Path) -> Result<()> {
     let mut lib = load_library(dir)?;
-    let zotero_dav = (from == ZOTERO_LOCATION).then(zotero_webdav).flatten();
+    let zotero_dav = (from == ZOTERO_STORAGE).then(zotero_webdav).flatten();
     if let (Some(z), Some(library::Remote::Webdav(target))) = (&zotero_dav, lib.remotes.get(to))
         && target.url.trim_end_matches('/').starts_with(z.url.trim_end_matches('/'))
     {
@@ -498,7 +498,7 @@ fn copy_pdfs(from: &str, to: &str, dir: &Path) -> Result<()> {
     let password = |name: &str| lib.remotes.get(name).map(|r| remote_secret(name, r)).transpose();
     let (from_password, to_password) = (password(from)?, password(to)?);
     let todo: Vec<(usize, usize)> =
-        lib.refs.iter().enumerate().flat_map(|(i, r)| r.pdfs.iter().enumerate().filter(|(_, p)| p.location == from).map(move |(j, _)| (i, j))).collect();
+        lib.refs.iter().enumerate().flat_map(|(i, r)| r.pdfs.iter().enumerate().filter(|(_, p)| p.storage == from).map(move |(j, _)| (i, j))).collect();
     let mut failed = Vec::new();
     for (n, &(i, j)) in todo.iter().enumerate() {
         let key = lib.refs[i].key.clone();

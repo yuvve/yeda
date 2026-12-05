@@ -15,7 +15,7 @@ interface Overview {
 	statuses: string[];
 	filter_fields: [string, string][];
 	sort_fields: [string, string][];
-	locations: string[];
+	storage: string[];
 	git: string | null;
 }
 
@@ -61,7 +61,7 @@ interface Ref {
 
 interface Pdf {
 	id: string;
-	location: string;
+	storage: string;
 	path: string;
 }
 
@@ -75,9 +75,9 @@ interface Details {
 
 type OpenRef =
 	| { status: 'opened' }
-	| { status: 'missingLocation'; location: string }
+	| { status: 'missingStorage'; storage: string }
 	| { status: 'needsPassword'; account: string; label: string; rejected: boolean }
-	| { status: 'needsSignIn'; location: string; label: string }
+	| { status: 'needsSignIn'; storage: string; label: string }
 	| { status: 'synced'; message: string };
 
 const STYLE = `
@@ -149,7 +149,7 @@ export function showBrowser(openReader: () => void): () => boolean {
 		main, status);
 	document.body.append(style, root);
 
-	let overview: Overview = { sidebar: [], statuses: [], filter_fields: [], sort_fields: [], locations: [], git: null };
+	let overview: Overview = { sidebar: [], statuses: [], filter_fields: [], sort_fields: [], storage: [], git: null };
 	// Opening the reader reloads the page, so the list's view has to outlive it.
 	const saved = JSON.parse(localStorage.getItem(VIEW_KEY) ?? '{}');
 	let filter: Filter = saved.filter ?? { kind: 'all' };
@@ -358,7 +358,7 @@ export function showBrowser(openReader: () => void): () => boolean {
 		const pdfs = [...(r.pdf ?? [])].sort((a, b) => count(b) - count(a));
 		const pdfList = h('ul', {}, ...pdfs.map(p => h('li', { className: 'annotation' },
 			h('div', {}, p.path.split('/').pop() ?? p.path),
-			h('div', { className: 'meta' }, `${p.location}:${p.path} · ${count(p)} annotations`),
+			h('div', { className: 'meta' }, `${p.storage}:${p.path} · ${count(p)} annotations`),
 			h('div', { className: 'actions' },
 				button('Open', () => run(() => openPdf(key, p.id))),
 				button('Extract annotations', () => run(async () => {
@@ -444,7 +444,7 @@ export function showBrowser(openReader: () => void): () => boolean {
 		for (;;) {
 			const result = await call();
 			if (result.status === 'needsSignIn') {
-				say(`${result.location} is not signed in to ${result.label}; sign in under Settings → Storage location`);
+				say(`${result.storage} is not signed in to ${result.label}; sign in under Settings → PDF storage`);
 				return null;
 			}
 			if (result.status !== 'needsPassword') return result;
@@ -453,18 +453,18 @@ export function showBrowser(openReader: () => void): () => boolean {
 	}
 
 	async function attachPdf(key: string) {
-		if (overview.locations.length === 0) {
-			say('no locations in yeda.toml to attach to');
+		if (overview.storage.length === 0) {
+			say('no storage in yeda.toml to attach to');
 			return;
 		}
-		const select = h('select', {}, ...overview.locations.map(l => h('option', { value: l }, l)));
-		show(h('h2', {}, 'Add PDF'), h('p', {}, 'Location: ', select),
+		const select = h('select', {}, ...overview.storage.map(l => h('option', { value: l }, l)));
+		show(h('h2', {}, 'Add PDF'), h('p', {}, 'Storage: ', select),
 			h('div', { className: 'actions' },
 				button('Choose PDF', () => run(async () => {
 					const path = await pickPdf();
 					if (!path) return;
 					say('attaching…');
-					const result = await withPassword(() => invoke<OpenRef>('attach_pdf', { key, path, location: select.value }));
+					const result = await withPassword(() => invoke<OpenRef>('attach_pdf', { key, path, storage: select.value }));
 					if (result) say('attached');
 					await refresh();
 					await showDetails(key);
@@ -485,11 +485,11 @@ export function showBrowser(openReader: () => void): () => boolean {
 			openReader();
 			return;
 		}
-		if (result.status !== 'missingLocation') return;
-		if (!window.confirm(`Folder for location "${result.location}" not found on this device. Pick it now?`)) return;
+		if (result.status !== 'missingStorage') return;
+		if (!window.confirm(`Folder for storage "${result.storage}" not found on this device. Pick it now?`)) return;
 		const path = await pickFolder();
 		if (path) {
-			await invoke('set_location', { name: result.location, path });
+			await invoke('set_storage', { name: result.storage, path });
 			await openPdf(key, pdf);
 		}
 	}
@@ -546,9 +546,9 @@ export function showBrowser(openReader: () => void): () => boolean {
 				? h('div', {}, h('p', {}, overview.git), button('Sync now', () => run(sync)))
 				: h('div', {}, h('p', { className: 'meta' }, 'Clone a library repository over HTTPS into an empty folder; it becomes the library.'),
 					cloneUrl, button('Clone into a folder', () => cloneUrl.value.trim() && run(() => cloneLibrary(cloneUrl.value.trim())))),
-			h('h2', {}, 'Storage location'), storageForm(),
+			h('h2', {}, 'PDF storage'), storageForm(),
 			h('h2', {}, 'Settings file'),
-			h('p', { className: 'meta' }, 'settings.toml: the library folder, and [locations] for folders elsewhere on this device.'),
+			h('p', { className: 'meta' }, 'settings.toml: the library folder, and [storage] folders on this phone.'),
 			button('Edit settings.toml', () => run(showSettingsFile)),
 			h('h2', {}, 'Display'), einkToggle(),
 			h('h2', {}, 'Help'), button('Search syntax and screens', showHelp),
@@ -570,12 +570,12 @@ export function showBrowser(openReader: () => void): () => boolean {
 			test.textContent = dropbox ? 'Sign in and save' : 'Test and save';
 			where.placeholder = dropbox ? 'folder in the Dropbox app folder, e.g. pdfs' : 'https://dav.example.com/pdfs/';
 			hint.textContent = dropbox
-				? 'Opens the Dropbox app, or the browser without it; allow yeda there and the location is saved.'
-				: 'Adds or replaces [locations.<name>] in yeda.toml after a test login; the password goes to the Keystore.';
+				? 'Opens the Dropbox app, or the browser without it; allow yeda there and the storage is saved.'
+				: 'Adds or replaces [storage.<name>] in yeda.toml after a test login; the password goes to the Keystore.';
 		};
 		kind.addEventListener('change', sync);
 		const saved = async () => {
-			say(`saved location ${name.value.trim()}`);
+			say(`saved storage ${name.value.trim()}`);
 			await refresh();
 			await showSettings();
 		};
@@ -585,7 +585,7 @@ export function showBrowser(openReader: () => void): () => boolean {
 				await saved();
 				return;
 			}
-			if (!name.value.trim()) throw new Error('give the location a name');
+			if (!name.value.trim()) throw new Error('give the storage a name');
 			const token = await signInDropbox();
 			if (!token) {
 				say('Dropbox sign-in cancelled');

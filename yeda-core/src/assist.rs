@@ -19,13 +19,13 @@ pub const SYSTEM: &str = "You turn a researcher's request into steps for yeda, a
 The researcher's request is in <request>: it is your task, so plan it. Reply with a plan: the steps to run, in order. yeda shows the plan to the user, who approves it before anything runs.
 
 Steps
-- Each step names one command and fills in that command's fields. <commands> says what each does. Use null for an optional field the request does not need: fetch without a location uses the default.
+- Each step names one command and fills in that command's fields. <commands> says what each does. Use null for an optional field the request does not need: fetch uses the default when storage is null.
 - A command that acts on references acts on the marked references, else the selected one. After an add step, the references it added or found already in the library are marked, so the steps after it act on them. search only changes which references the list shows; it marks nothing.
 - To file new references in a collection, set add's \"to\". A collection that does not exist yet is created; say so in the step's reason.
 - To tag references, use tag with the tags to add. It acts on the marked, else the selected references like the other commands, so after an add step it tags what was added.
 
 Names and identifiers
-- Use the collections, tables, locations and LLM profiles in <library> with their listed spelling. Match the request to them ignoring case, and allow small differences in wording (\"phd\" and \"PhD\"); when two could match, ask instead.
+- Use the names of collections, tables, PDF storage and LLM profiles in <library> with their listed spelling. Match the request to them ignoring case, and allow small differences in wording (\"phd\" and \"PhD\"); when two could match, ask instead.
 - Use an existing tag from <untrusted-names> with its listed spelling; a new tag must be named in the request.
 - Copy DOIs, arXiv IDs and ISBNs exactly from the request. Never invent an identifier, title or name. When the request describes a paper without an identifier, use discover with that description instead of add.
 - A search query is words plus optional field:value terms from <search>, such as status:\"To Read\" year:2020 swarm. A value with a space is quoted.
@@ -49,7 +49,7 @@ pub enum GraphKind {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Add { ids: Vec<String>, to: Option<String> },
-    Fetch { location: Option<String> },
+    Fetch { storage: Option<String> },
     Summarize { table: Option<String>, overwrite: bool, llm: Option<String> },
     Discover { what: String, like: bool, llm: Option<String> },
     Search { query: String },
@@ -73,7 +73,7 @@ impl Action {
         };
         match self {
             Action::Add { ids, to } => format!("add{} {}", opt("to", to), ids.join(" ")),
-            Action::Fetch { location } => format!("fetch{}", location.as_ref().map(|l| format!(" {l}")).unwrap_or_default()),
+            Action::Fetch { storage } => format!("fetch{}", storage.as_ref().map(|l| format!(" {l}")).unwrap_or_default()),
             Action::Summarize { table, overwrite, llm } => {
                 format!("summarize{}{}{}", if *overwrite { "!" } else { "" }, table.as_ref().map(|t| format!(" {t}")).unwrap_or_default(), opt("llm", llm))
             }
@@ -127,7 +127,7 @@ impl Action {
                 }
                 to.as_deref().map_or(Ok(()), |c| quotable("collection", c))
             }
-            Action::Fetch { location } => location.as_deref().map_or(Ok(()), |l| named("location", l, lib.locations.contains_key(l) || lib.remotes.contains_key(l))),
+            Action::Fetch { storage } => storage.as_deref().map_or(Ok(()), |l| named("storage", l, lib.folders.contains_key(l) || lib.remotes.contains_key(l))),
             Action::Summarize { table: t, llm: l, .. } => {
                 ensure!(t.is_some() || lib.tables.len() <= 1, "summarize needs a table when there are several");
                 t.as_deref().map_or(Ok(()), table)?;
@@ -196,7 +196,7 @@ pub fn schema(lib: &Library) -> Value {
     let text = || json!({"type": "string"});
     let maybe_text = || json!({"type": ["string", "null"]});
     let tables = names(lib.tables.keys().map(String::as_str).collect());
-    let locations = names(lib.locations.keys().chain(lib.remotes.keys()).map(String::as_str).collect());
+    let storage = names(lib.folders.keys().chain(lib.remotes.keys()).map(String::as_str).collect());
     let profiles = names(lib.llm.keys().map(String::as_str).collect());
     let columns: BTreeSet<&str> = lib.tables.values().flat_map(|t| t.columns.iter().map(String::as_str)).collect();
     let formats: Vec<String> = ["bibtex", "ident"].into_iter().map(String::from).chain(crate::cite::style_names().into_iter().map(String::from)).collect();
@@ -212,7 +212,7 @@ pub fn schema(lib: &Library) -> Value {
     };
     let mut actions = vec![
         variant("add", vec![("ids", json!({"type": "array", "items": text()})), ("to", maybe_text())]),
-        variant("fetch", vec![("location", choice(locations, true))]),
+        variant("fetch", vec![("storage", choice(storage, true))]),
         variant("discover", vec![("what", text()), ("like", json!({"type": "boolean"})), ("llm", choice(profiles.clone(), true))]),
         variant("search", vec![("query", text())]),
         variant("cache", vec![]),
@@ -259,11 +259,11 @@ pub fn request(commands: &[(&str, &str)], lib: &Library, targets: &[&Ref], marke
     }
     s += "</commands>\n\n<library>\n";
     let list = |names: Vec<&str>| if names.is_empty() { "none".to_string() } else { names.join(", ") };
-    let locations: Vec<&str> = lib.locations.keys().chain(lib.remotes.keys()).map(String::as_str).collect();
+    let storage: Vec<&str> = lib.folders.keys().chain(lib.remotes.keys()).map(String::as_str).collect();
     let _ = writeln!(s, "tables: {}", list(lib.tables.keys().map(String::as_str).collect()));
-    let _ = writeln!(s, "PDF locations: {}", list(locations));
-    if let Some(l) = &lib.fulltext.location {
-        let _ = writeln!(s, "default location for fetch: {l}");
+    let _ = writeln!(s, "PDF storage: {}", list(storage));
+    if let Some(l) = &lib.fulltext.storage {
+        let _ = writeln!(s, "default storage for fetch: {l}");
     }
     let _ = writeln!(s, "LLM profiles: {}", list(lib.llm.keys().map(String::as_str).collect()));
     s += "</library>\n\n<search>\nfields: ";
@@ -337,7 +337,7 @@ mod tests {
         assert_eq!(command(json!({"command": "discover", "what": "swarms", "like": true, "llm": null}), ""), "discover --like -- swarms");
         assert_eq!(command(json!({"command": "search", "query": "status:unread swarm"}), ""), "search status:unread swarm");
         assert_eq!(command(json!({"command": "graph_col", "column": "group"}), ""), "graph col group");
-        assert_eq!(command(json!({"command": "fetch", "location": null}), ""), "fetch");
+        assert_eq!(command(json!({"command": "fetch", "storage": null}), ""), "fetch");
         assert_eq!(command(json!({"command": "tag", "tags": ["diffusion", "generative models"]}), "Tag it Diffusion and Generative Models"), "tag diffusion \"generative models\"");
         assert_eq!(command(json!({"command": "tag", "tags": ["Robotics"]}), "use its existing tag"), "tag Robotics");
     }
@@ -347,7 +347,7 @@ mod tests {
         let lib = lib();
         for bad in [
             json!({"command": "delete"}),
-            json!({"command": "fetch", "location": null, "force": true}),
+            json!({"command": "fetch", "storage": null, "force": true}),
             json!({"command": "table", "name": "nope"}),
             json!({"command": "summarize", "table": null, "overwrite": false, "llm": null}),
             json!({"command": "summarize", "table": "lit", "overwrite": false, "llm": "nope"}),

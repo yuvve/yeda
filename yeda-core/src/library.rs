@@ -13,7 +13,7 @@ pub const REFS: &str = "refs";
 pub enum ConfigEntry {
     Provider,
     Llm,
-    Location,
+    Storage,
     Table,
     /// An entry of `[fulltext] proxies`, named by the entry itself.
     Proxy,
@@ -23,7 +23,7 @@ pub enum ConfigEntry {
 pub struct Pdf {
     /// Names the PDF's annotations folder, `annotations/<key>/<id>/`; never reused within a reference.
     pub id: String,
-    pub location: String,
+    pub storage: String,
     pub path: String,
 }
 
@@ -86,13 +86,13 @@ impl Ref {
     }
 }
 
-/// A WebDAV server holding PDFs as plain files, `<citekey>/<file>` like a local location. The
+/// A WebDAV server holding PDFs as plain files, `<citekey>/<file>` like a local storage. The
 /// password is never part of the library: clients keep it in the system secret store.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Dav {
     pub url: String,
     pub user: String,
-    /// Distinguishes this location's environment variable from others on the same server.
+    /// Distinguishes this storage's environment variable from others on the same server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
 }
@@ -115,7 +115,7 @@ impl Cloud {
     }
 }
 
-/// A `[locations.<name>]` table: where PDFs live other than in a local folder.
+/// A `[storage.<name>]` table: where PDFs live other than in a local folder.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Remote {
@@ -123,8 +123,8 @@ pub enum Remote {
     Dropbox(Cloud),
 }
 
-/// Every `kind` a `[locations.<name>]` table may have.
-pub const LOCATION_KINDS: [&str; 3] = ["local", "webdav", "dropbox"];
+/// Every `kind` a `[storage.<name>]` table may have.
+pub const STORAGE_KINDS: [&str; 3] = ["local", "webdav", "dropbox"];
 
 impl Remote {
     pub fn kind(&self) -> &'static str {
@@ -141,7 +141,7 @@ impl Remote {
         }
     }
 
-    /// One line for lists: what the location is and where it points.
+    /// One line for lists: what the storage is and where it points.
     pub fn label(&self) -> String {
         match self {
             Remote::Webdav(d) => format!("WebDAV {}@{}", d.user, d.url),
@@ -182,26 +182,26 @@ impl SavedSearch {
     }
 }
 
-/// A `[locations]` entry: a `kind = "local"` folder, or a remote.
-enum Location {
+/// A `[storage]` entry: a `kind = "local"` folder, or a remote.
+enum Storage {
     Folder(String),
     Remote(Box<Remote>),
 }
 
-/// The `[locations.<name>]` table for the local folder `path`.
-pub fn local_location(path: &str) -> toml::Value {
+/// The `[storage.<name>]` table for the local folder `path`.
+pub fn local_storage(path: &str) -> toml::Value {
     toml::Table::from_iter([("kind".to_string(), "local".into()), ("path".to_string(), path.into())]).into()
 }
 
-fn parse_location(name: &str, value: toml::Value) -> Result<Location> {
-    let hint = || format!("locations.{name}: a location is a table with kind = {}", LOCATION_KINDS.map(|k| format!("\"{k}\"")).join(", "));
+fn parse_storage(name: &str, value: toml::Value) -> Result<Storage> {
+    let hint = || format!("storage.{name}: a storage is a table with kind = {}", STORAGE_KINDS.map(|k| format!("\"{k}\"")).join(", "));
     let toml::Value::Table(t) = value else { bail!("{}", hint()) };
     match t.get("kind").and_then(|k| k.as_str()) {
         Some("local") => {
             let path = t.get("path").and_then(|p| p.as_str()).filter(|p| !p.is_empty());
-            Ok(Location::Folder(path.with_context(|| format!("locations.{name}: a local location needs a path"))?.to_string()))
+            Ok(Storage::Folder(path.with_context(|| format!("storage.{name}: a local storage needs a path"))?.to_string()))
         }
-        Some(kind) if LOCATION_KINDS.contains(&kind) => Ok(Location::Remote(Box::new(Remote::deserialize(toml::Value::Table(t)).with_context(|| format!("locations.{name}"))?))),
+        Some(kind) if STORAGE_KINDS.contains(&kind) => Ok(Storage::Remote(Box::new(Remote::deserialize(toml::Value::Table(t)).with_context(|| format!("storage.{name}"))?))),
         _ => bail!("{}", hint()),
     }
 }
@@ -209,7 +209,7 @@ fn parse_location(name: &str, value: toml::Value) -> Result<Location> {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct Config {
-    locations: BTreeMap<String, toml::Value>,
+    storage: BTreeMap<String, toml::Value>,
     tag_colors: BTreeMap<String, String>,
     searches: BTreeMap<String, SavedSearch>,
     reader: Option<String>,
@@ -265,18 +265,18 @@ impl LlmDefaults {
     }
 }
 
-/// The keys of the device config; `locations` may also be in `yeda.toml`.
-const DEVICE_KEYS: [&str; 4] = ["library", "reader", "keys", "locations"];
+/// The keys of the device config; `storage` may also be in `yeda.toml`.
+const DEVICE_KEYS: [&str; 4] = ["library", "reader", "keys", "storage"];
 
 pub const STATUSES: [&str; 5] = ["New", "To Read", "In Progress", "Read", "Not Reading"];
 
 #[derive(Debug, Clone, Default)]
 pub struct Library {
-    /// Local folders, by location name.
-    pub locations: BTreeMap<String, PathBuf>,
-    /// WebDAV and cloud drive locations, by name.
+    /// Local folders, by storage name.
+    pub folders: BTreeMap<String, PathBuf>,
+    /// WebDAV and cloud drive storage, by name.
     pub remotes: BTreeMap<String, Remote>,
-    /// Where the client keeps downloaded copies of remote PDFs: `<cache>/<location>/<key>/<file>`.
+    /// Where the client keeps downloaded copies of remote PDFs: `<cache>/<storage>/<key>/<file>`.
     pub cache: Option<PathBuf>,
     pub tag_colors: BTreeMap<String, String>,
     pub searches: BTreeMap<String, SavedSearch>,
@@ -305,7 +305,7 @@ pub struct Library {
 }
 
 pub struct RemotePdf<'a> {
-    pub location: &'a str,
+    pub storage: &'a str,
     pub remote: &'a Remote,
     /// `/`-separated, relative to the remote's folder.
     pub path: String,
@@ -352,8 +352,8 @@ pub fn valid_key(key: &str) -> bool {
 
 impl Library {
     /// `shared` is `yeda.toml`, `machine` the device config, `refs` each `(key, contents)` of
-    /// `refs/`; `~/` in locations expands to `home`. Each key belongs to one of the two files, except
-    /// `[locations]`, where the device config gives this device's folders.
+    /// `refs/`; `~/` in storage expands to `home`. Each key belongs to one of the two files, except
+    /// `[storage]`, where the device config gives this device's folders.
     pub fn parse(
         shared: Option<&str>,
         machine: Option<&str>,
@@ -361,10 +361,18 @@ impl Library {
         home: Option<&Path>,
     ) -> Result<Self> {
         let shared_table: toml::Table = shared.map(toml::from_str).transpose().context(CONFIG)?.unwrap_or_default();
-        if let Some(key) = shared_table.keys().find(|k| DEVICE_KEYS.contains(&k.as_str()) && *k != "locations") {
+        let machine_table: toml::Table = machine.map(toml::from_str).transpose().context("device config")?.unwrap_or_default();
+        for (source, table) in [(CONFIG, &shared_table), ("device config", &machine_table)] {
+            if table.contains_key("locations") {
+                bail!("{source}: [locations] is now [storage]; rename the table");
+            }
+        }
+        if shared_table.get("fulltext").and_then(toml::Value::as_table).is_some_and(|t| t.contains_key("location")) {
+            bail!("{CONFIG}: [fulltext] location is now storage");
+        }
+        if let Some(key) = shared_table.keys().find(|k| DEVICE_KEYS.contains(&k.as_str()) && *k != "storage") {
             bail!("{CONFIG}: `{key}` belongs in the device config (~/.config/yeda/config.toml)");
         }
-        let machine_table: toml::Table = machine.map(toml::from_str).transpose().context("device config")?.unwrap_or_default();
         if let Some(key) = machine_table.keys().find(|k| !DEVICE_KEYS.contains(&k.as_str())) {
             bail!("device config: `{key}` belongs in the library's {CONFIG}");
         }
@@ -372,15 +380,15 @@ impl Library {
         for (source, text) in [(CONFIG, shared), ("device config", machine)] {
             let Some(text) = text else { continue };
             let cfg: Config = toml::from_str(text).context(source)?;
-            // A device config may turn a shared remote location into a local folder, or back.
-            for (name, value) in cfg.locations {
-                match parse_location(&name, value).context(source)? {
-                    Location::Folder(p) => {
+            // A device config may turn a shared remote storage into a local folder, or back.
+            for (name, value) in cfg.storage {
+                match parse_storage(&name, value).context(source)? {
+                    Storage::Folder(p) => {
                         lib.remotes.remove(&name);
-                        lib.locations.insert(name, expand_home(&p, home));
+                        lib.folders.insert(name, expand_home(&p, home));
                     }
-                    Location::Remote(remote) => {
-                        lib.locations.remove(&name);
+                    Storage::Remote(remote) => {
+                        lib.folders.remove(&name);
                         lib.remotes.insert(name, *remote);
                     }
                 }
@@ -418,7 +426,7 @@ impl Library {
             Remote::Webdav(d) => Some((n.as_str(), d.url.as_str(), d.alias.as_deref())),
             _ => None,
         });
-        crate::check_aliases(dav_aliases).context("locations")?;
+        crate::check_aliases(dav_aliases).context("storage")?;
         for (key, text) in refs {
             match parse_ref(key.clone(), &text) {
                 Ok(r) => lib.refs.push(r),
@@ -465,11 +473,11 @@ impl Library {
                 "providers"
             }
             ConfigEntry::Llm => "llm",
-            ConfigEntry::Location => {
-                if let Some(r) = self.refs.iter().find(|r| r.pdfs.iter().any(|p| p.location == name)) {
-                    bail!("storage location '{name}' is used by reference '{}'", r.key);
+            ConfigEntry::Storage => {
+                if let Some(r) = self.refs.iter().find(|r| r.pdfs.iter().any(|p| p.storage == name)) {
+                    bail!("storage '{name}' is used by reference '{}'", r.key);
                 }
-                "locations"
+                "storage"
             }
             ConfigEntry::Table => "tables",
             ConfigEntry::Proxy => return self.remove_proxy(name),
@@ -485,8 +493,8 @@ impl Library {
                 shared.remove("llm_defaults");
             }
         }
-        if matches!(entry, ConfigEntry::Location) && self.fulltext.location.as_deref() == Some(name) {
-            config_section(&mut shared, "fulltext")?.remove("location");
+        if matches!(entry, ConfigEntry::Storage) && self.fulltext.storage.as_deref() == Some(name) {
+            config_section(&mut shared, "fulltext")?.remove("storage");
         }
         Ok(Effect::write(CONFIG, toml::to_string(&shared)?))
     }
@@ -620,46 +628,53 @@ impl Library {
         Ok(vec![Effect::remove(ref_path(key)), Effect::remove(annotations_dir(key)), Effect::remove(note_path(key)), Effect::remove(ai_path(key))])
     }
 
-    /// Where the PDF is on this machine; for a remote location, its place in `cache`, which may not
+    /// Where the PDF is on this machine; for a remote storage, its place in `cache`, which may not
     /// have been downloaded yet.
     pub fn pdf_path(&self, pdf: &Pdf) -> Result<PathBuf> {
-        if let Some(base) = self.locations.get(&pdf.location) {
+        if let Some(base) = self.folders.get(&pdf.storage) {
             return Ok(base.join(&pdf.path));
         }
-        anyhow::ensure!(self.remotes.contains_key(&pdf.location), "unknown pdf location '{}'", pdf.location);
+        anyhow::ensure!(self.remotes.contains_key(&pdf.storage), "unknown pdf storage '{}'", pdf.storage);
         let cache = self.cache.as_ref().context("no cache folder for remote PDFs")?;
-        Ok(cache.join(&pdf.location).join(&pdf.path))
+        Ok(cache.join(&pdf.storage).join(&pdf.path))
     }
 
     /// The remote holding `pdf`, with its path on it.
     pub fn remote_pdf(&self, pdf: &Pdf) -> Option<RemotePdf<'_>> {
-        let (name, remote) = self.remotes.get_key_value(&pdf.location)?;
-        Some(RemotePdf { location: name, remote, path: pdf.path.clone() })
+        let (name, remote) = self.remotes.get_key_value(&pdf.storage)?;
+        Some(RemotePdf { storage: name, remote, path: pdf.path.clone() })
     }
 
-    /// Where a PDF named `file_name` goes when attached to `r` at `location`: `<citekey>/<file name>`,
+    /// Where a PDF named `file_name` goes when attached to `r` at `storage`: `<citekey>/<file name>`,
     /// with a new id. Fails if another of `r`'s PDFs is already there.
-    pub fn attach(&self, r: &Ref, location: &str, file_name: &str) -> Result<Pdf> {
+    pub fn attach(&self, r: &Ref, storage: &str, file_name: &str) -> Result<Pdf> {
         anyhow::ensure!(
-            self.locations.contains_key(location) || self.remotes.contains_key(location),
-            "no location named '{location}' (locations: {})",
-            self.locations.keys().chain(self.remotes.keys()).cloned().collect::<Vec<_>>().join(", ")
+            self.folders.contains_key(storage) || self.remotes.contains_key(storage),
+            "no storage named '{storage}' (storage: {})",
+            self.folders.keys().chain(self.remotes.keys()).cloned().collect::<Vec<_>>().join(", ")
         );
         let file = Path::new(file_name).file_name().and_then(|f| f.to_str()).context("not a file name")?;
         let path = format!("{}/{file}", r.key);
-        anyhow::ensure!(!r.pdfs.iter().any(|p| p.location == location && p.path == path), "{} already has {location}:{path}", r.key);
-        Ok(Pdf { id: next_pdf_id(r), location: location.into(), path })
+        anyhow::ensure!(!r.pdfs.iter().any(|p| p.storage == storage && p.path == path), "{} already has {storage}:{path}", r.key);
+        Ok(Pdf { id: next_pdf_id(r), storage: storage.into(), path })
     }
 }
 
 pub fn parse_ref(key: String, text: &str) -> Result<Ref> {
     anyhow::ensure!(valid_key(&key), "invalid citekey {key:?}");
-    let mut r: Ref = toml::from_str(text).with_context(|| ref_path(&key))?;
+    let mut r: Ref = toml::from_str(text).or_else(|e| {
+        if let Ok(table) = toml::from_str::<toml::Table>(text)
+            && table.get("pdf").and_then(toml::Value::as_array).is_some_and(|pdfs| pdfs.iter().any(|pdf| pdf.get("location").is_some()))
+        {
+            bail!("{}: pdf.location is now pdf.storage; rename it", ref_path(&key));
+        }
+        Err(e).with_context(|| ref_path(&key))
+    })?;
     for pdf in &r.pdfs {
-        // Reference files come from other devices; their PDF must stay inside its location, and
+        // Reference files come from other devices; their PDF must stay inside its storage, and
         // its annotations inside the reference's folder.
         let inside = Path::new(&pdf.path).components().all(|c| matches!(c, std::path::Component::Normal(_)));
-        anyhow::ensure!(inside, "{}: pdf path {:?} leaves its location", ref_path(&key), pdf.path);
+        anyhow::ensure!(inside, "{}: pdf path {:?} leaves its storage", ref_path(&key), pdf.path);
         anyhow::ensure!(valid_pdf_id(&pdf.id), "{}: invalid pdf id {:?}", ref_path(&key), pdf.id);
     }
     let mut ids: Vec<&str> = r.pdfs.iter().map(|p| p.id.as_str()).collect();
@@ -815,8 +830,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_pdf_paths_outside_their_location() {
-        let pdf = |path: &str| parse_ref("a".into(), &format!("title = \"A\"\n[[pdf]]\nid = \"1\"\nlocation = \"dav\"\npath = \"{path}\"\n"));
+    fn rejects_pdf_paths_outside_their_storage() {
+        let pdf = |path: &str| parse_ref("a".into(), &format!("title = \"A\"\n[[pdf]]\nid = \"1\"\nstorage = \"dav\"\npath = \"{path}\"\n"));
         assert!(pdf("a/a.pdf").is_ok());
         assert!(pdf("../../.bashrc").is_err());
         assert!(pdf("/etc/passwd").is_err());
@@ -845,7 +860,7 @@ mod tests {
             collections: vec!["thesis/ch2".into()],
             status: "To Read".into(),
             tables: BTreeMap::from([("lit".into(), BTreeMap::from([("hardware/sim".into(), "ROS".into())]))]),
-            pdfs: vec![Pdf { id: "1".into(), location: "papers".into(), path: "smith.pdf".into() }],
+            pdfs: vec![Pdf { id: "1".into(), storage: "papers".into(), path: "smith.pdf".into() }],
             ..Default::default()
         };
         r.extra.insert("journal".into(), toml::Value::String("J".into()));
@@ -855,7 +870,7 @@ mod tests {
         let Effect::Write { path: ai, bytes: ai_bytes } = Library::default().save_ai(&r).unwrap() else { panic!() };
         assert_eq!(ai, "notes/smith2020.ai.toml");
         assert_eq!(ai_key("smith2020.ai.toml"), Some("smith2020"));
-        let shared = "[locations.papers]\nkind = \"local\"\npath = \"~/papers\"\n";
+        let shared = "[storage.papers]\nkind = \"local\"\npath = \"~/papers\"\n";
         let mut lib = Library::parse(Some(shared), None, [("smith2020".into(), String::from_utf8(bytes).unwrap())], Some(Path::new("/h"))).unwrap();
         lib.load_ai("smith2020", &String::from_utf8(ai_bytes).unwrap());
         assert_eq!(lib.refs, vec![r]);
@@ -871,15 +886,32 @@ mod tests {
     }
 
     #[test]
+    fn old_storage_config_names_explain_the_rename() {
+        let old = "[locations.a]\nkind = \"local\"\npath = \"/p\"\n";
+        for (shared, device, source) in [(Some(old), None, CONFIG), (None, Some(old), "device config")] {
+            let err = Library::parse(shared, device, [], None).unwrap_err().to_string();
+            assert_eq!(err, format!("{source}: [locations] is now [storage]; rename the table"));
+        }
+        let err = Library::parse(Some("[fulltext]\nlocation = \"a\"\n"), None, [], None).unwrap_err().to_string();
+        assert_eq!(err, "yeda.toml: [fulltext] location is now storage");
+    }
+
+    #[test]
+    fn old_pdf_storage_name_explains_the_rename() {
+        let err = parse_ref("k".into(), "title = \"t\"\n[[pdf]]\nid = \"1\"\nlocation = \"a\"\npath = \"k/a.pdf\"\n").unwrap_err().to_string();
+        assert_eq!(err, "refs/k.toml: pdf.location is now pdf.storage; rename it");
+    }
+
+    #[test]
     fn device_folders_win_and_edits_keep_unknown_keys() {
         let mut lib = Library::parse(
-            Some("future_key = 1\n[locations.papers]\nkind = \"local\"\npath = \"/shared\"\n"),
-            Some("[locations.papers]\nkind = \"local\"\npath = \"/mine\"\n"),
+            Some("future_key = 1\n[storage.papers]\nkind = \"local\"\npath = \"/shared\"\n"),
+            Some("[storage.papers]\nkind = \"local\"\npath = \"/mine\"\n"),
             [],
             None,
         )
         .unwrap();
-        assert_eq!(lib.locations["papers"], Path::new("/mine"));
+        assert_eq!(lib.folders["papers"], Path::new("/mine"));
         let Effect::Write { bytes, .. } = lib
             .update_config(|t| {
                 config_section(t, "tag_colors")?.insert("ml".into(), "red".into());
@@ -904,9 +936,9 @@ mod tests {
     }
 
     #[test]
-    fn webdav_locations_and_attachments() {
-        let shared = "[locations.papers]\nkind = \"local\"\npath = \"/p\"\n\n[locations.dav]\nkind = \"webdav\"\nurl = \"https://dav.example/zotero/\"\nuser = \"me\"\n";
-        let refs = [("a2020".to_string(), "[[pdf]]\nid = \"1\"\nlocation = \"dav\"\npath = \"ABCD2345/a.pdf\"\n".to_string())];
+    fn webdav_storage_and_attachments() {
+        let shared = "[storage.papers]\nkind = \"local\"\npath = \"/p\"\n\n[storage.dav]\nkind = \"webdav\"\nurl = \"https://dav.example/zotero/\"\nuser = \"me\"\n";
+        let refs = [("a2020".to_string(), "[[pdf]]\nid = \"1\"\nstorage = \"dav\"\npath = \"ABCD2345/a.pdf\"\n".to_string())];
         let mut lib = Library::parse(Some(shared), None, refs, None).unwrap();
         assert!(lib.pdf_path(&lib.refs[0].pdfs[0]).is_err());
         lib.cache = Some("/c".into());
@@ -917,35 +949,35 @@ mod tests {
         assert_eq!(dav.file_url("a2020/Smith - 2020 - A & B.pdf"), "https://dav.example/zotero/a2020/Smith%20-%202020%20-%20A%20%26%20B.pdf");
 
         let pdf = lib.attach(&lib.refs[0], "papers", "/tmp/x/Paper.pdf").unwrap();
-        assert_eq!((pdf.id.as_str(), pdf.location.as_str(), pdf.path.as_str()), ("2", "papers", "a2020/Paper.pdf"));
+        assert_eq!((pdf.id.as_str(), pdf.storage.as_str(), pdf.path.as_str()), ("2", "papers", "a2020/Paper.pdf"));
         let mut r = lib.refs[0].clone();
         r.pdfs.push(pdf);
         assert!(lib.attach(&r, "papers", "Paper.pdf").is_err());
         assert!(lib.attach(&lib.refs[0], "nowhere", "x.pdf").is_err());
 
-        let local = Library::parse(Some(shared), Some("[locations.dav]\nkind = \"local\"\npath = \"/mirror\"\n"), [], None).unwrap();
+        let local = Library::parse(Some(shared), Some("[storage.dav]\nkind = \"local\"\npath = \"/mirror\"\n"), [], None).unwrap();
         assert!(local.remotes.is_empty());
-        assert_eq!(local.locations["dav"], Path::new("/mirror"));
+        assert_eq!(local.folders["dav"], Path::new("/mirror"));
     }
 
     #[test]
-    fn locations_need_a_known_kind() {
-        let shared = "[locations.box]\nkind = \"dropbox\"\nfolder = \"/yeda\"\nclient_id = \"mine\"\n";
+    fn storage_need_a_known_kind() {
+        let shared = "[storage.box]\nkind = \"dropbox\"\nfolder = \"/yeda\"\nclient_id = \"mine\"\n";
         let lib = Library::parse(Some(shared), None, [], None).unwrap();
         let Remote::Dropbox(box_) = &lib.remotes["box"] else { panic!() };
         assert_eq!((box_.folder_segments(), box_.client_id.as_deref()), (vec!["yeda"], Some("mine")));
         assert_eq!(lib.remotes["box"].label(), "Dropbox /yeda");
 
         let bad = [
-            "[locations.a]\nurl = \"https://x/\"\nuser = \"u\"\n",
-            "[locations.a]\nkind = \"ftp\"\n",
-            "[locations.a]\nkind = \"gdrive\"\nfolder = \"x\"\n",
-            "[locations.a]\nkind = \"local\"\n",
-            "[locations]\na = \"/bare/string\"\n",
+            "[storage.a]\nurl = \"https://x/\"\nuser = \"u\"\n",
+            "[storage.a]\nkind = \"ftp\"\n",
+            "[storage.a]\nkind = \"gdrive\"\nfolder = \"x\"\n",
+            "[storage.a]\nkind = \"local\"\n",
+            "[storage]\na = \"/bare/string\"\n",
         ];
         for text in bad {
             let err = format!("{:#}", Library::parse(Some(text), None, [], None).unwrap_err());
-            assert!(err.contains("locations.a"), "{err}");
+            assert!(err.contains("storage.a"), "{err}");
         }
     }
 }

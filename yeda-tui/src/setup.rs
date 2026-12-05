@@ -12,7 +12,7 @@ pub enum Kind {
     /// A `[providers.<name>]` entry: where to connect, and how.
     Provider,
     Llm,
-    /// A `[locations.<name>]` table for PDFs: a local folder, a WebDAV server or Dropbox.
+    /// A `[storage.<name>]` table for PDFs: a local folder, a WebDAV server or Dropbox.
     Storage,
     /// Editing a saved search; nothing to test.
     Search,
@@ -48,7 +48,7 @@ impl Kind {
     }
 }
 
-/// The `:setup` form for one LLM profile or WebDAV location, whose last field is the secret; a saved search being edited; or a new reference.
+/// The `:setup` form for one LLM profile or WebDAV storage, whose last field is the secret; a saved search being edited; or a new reference.
 pub struct SetupForm {
     pub kind: Kind,
     pub values: Vec<String>,
@@ -131,7 +131,7 @@ fn auth_of(name: &str) -> Auth {
 pub const EXTRAS: [&str; 4] = ["url", "journal", "publisher", "abstract"];
 
 const ALIAS_HINT: &str = "optional; names the environment variable for this secret when several share a server: YEDA_…_ALIAS_<ALIAS>";
-const NAME_HINT: &str = "used as pdf.location and in :attach";
+const NAME_HINT: &str = "used as pdf.storage and in :attach";
 const SIGN_IN_HINT: &str = "press Ctrl-S with this field empty to sign in in the browser; a saved sign-in is reused, type signin to sign in again";
 const CHOICE_HINT: &str = "Enter opens the list · type to filter · Tab completes · free text works";
 
@@ -141,7 +141,7 @@ pub enum Setup {
     Provider(String, Box<Provider>),
     Llm(String, Profile),
     Webdav(Dav),
-    /// A Dropbox location by name: its secret is a sign-in, which the form makes.
+    /// A Dropbox storage by name: its secret is a sign-in, which the form makes.
     Cloud(String, Remote),
     /// A local folder, kept in the device config because its path belongs to this device.
     Local(String, String),
@@ -157,7 +157,7 @@ pub enum Setup {
 }
 
 impl SetupForm {
-    /// Filled in from the location, search or reference `name`, if there is one. Provider and LLM
+    /// Filled in from the storage, search or reference `name`, if there is one. Provider and LLM
     /// forms start empty: the preset or provider the user picks fills the rest of the form.
     pub fn new(kind: Kind, name: &str, lib: &Library) -> SetupForm {
         let values = match kind {
@@ -180,7 +180,7 @@ impl SetupForm {
             },
             Kind::Storage => {
                 let row = |cells: &[&str]| cells.iter().map(|c| c.to_string()).collect::<Vec<_>>();
-                match (lib.remotes.get(name), lib.locations.get(name)) {
+                match (lib.remotes.get(name), lib.folders.get(name)) {
                     (Some(Remote::Webdav(d)), _) => row(&[name, "webdav", &d.url, &d.user, d.alias.as_deref().unwrap_or_default(), ""]),
                     (Some(Remote::Dropbox(c)), _) => row(&[name, "dropbox", &c.folder, ""]),
                     (None, Some(path)) => row(&[name, "local", &path.to_string_lossy()]),
@@ -483,7 +483,7 @@ impl SetupForm {
         self.has_secret() && field == self.values.len() - 1
     }
 
-    /// The `[providers.<name>]`, `[llm.<name>]`, `[locations.<name>]` or `[tables.<name>]` table, or
+    /// The `[providers.<name>]`, `[llm.<name>]`, `[storage.<name>]` or `[tables.<name>]` table, or
     /// `[fulltext]`'s proxies, checked by reading it back as yeda does.
     pub fn section(&self) -> Result<(toml::Table, Setup)> {
         if self.kind == Kind::Reference {
@@ -747,7 +747,7 @@ pub fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Provider => "provider",
         Kind::Llm => "LLM profile",
-        Kind::Storage => "storage location",
+        Kind::Storage => "storage",
         Kind::Table => "table",
         Kind::Proxy => "proxy",
         _ => "",
@@ -760,7 +760,7 @@ pub fn entries(kind: Kind, lib: &Library) -> Vec<(String, String)> {
         Kind::Provider => lib.providers.iter().map(|(n, p)| (n.clone(), format!("{} · {}", p.preset.as_deref().unwrap_or(p.protocol.name()), p.url()))).collect(),
         Kind::Llm => lib.llm.iter().map(|(n, p)| (n.clone(), format!("{} · {}", p.provider, p.model))).collect(),
         Kind::Storage => {
-            let local = lib.locations.iter().map(|(n, path)| (n.clone(), format!("local {}", path.display())));
+            let local = lib.folders.iter().map(|(n, path)| (n.clone(), format!("local {}", path.display())));
             let remote = lib.remotes.iter().map(|(n, r)| (n.clone(), r.label()));
             local.chain(remote).collect::<BTreeMap<_, _>>().into_iter().collect()
         }
@@ -1126,7 +1126,7 @@ mod tests {
 
     #[test]
     fn entries_list_the_settings() {
-        let cfg = "[llm_defaults]\ndefault = \"b\"\n[providers.p]\nprotocol = \"chat-completions\"\nbase_url = \"https://x.example\"\nauth = \"none\"\n[llm.a]\nprovider = \"p\"\nmodel = \"m\"\n[llm.b]\nprovider = \"p\"\nmodel = \"n\"\n[fulltext]\nlocation = \"dav\"\n[locations.dav]\nkind = \"webdav\"\nurl = \"https://dav.example/\"\nuser = \"u\"\n";
+        let cfg = "[llm_defaults]\ndefault = \"b\"\n[providers.p]\nprotocol = \"chat-completions\"\nbase_url = \"https://x.example\"\nauth = \"none\"\n[llm.a]\nprovider = \"p\"\nmodel = \"m\"\n[llm.b]\nprovider = \"p\"\nmodel = \"n\"\n[fulltext]\nstorage = \"dav\"\n[storage.dav]\nkind = \"webdav\"\nurl = \"https://dav.example/\"\nuser = \"u\"\n";
         let lib = Library::parse(Some(cfg), None, [], None).unwrap();
         let llm = entries(Kind::Llm, &lib);
         assert_eq!((llm[0].1.as_str(), llm[1].1.as_str()), ("p · m", "p · n"));
@@ -1194,7 +1194,7 @@ mod tests {
         cloud.values[2].clear();
         assert!(cloud.section().unwrap_err().to_string().contains("path"));
 
-        let saved = Library::parse(Some("[locations.box]\nkind = \"dropbox\"\nfolder = \"pdfs\"\n\n[locations.here]\nkind = \"local\"\npath = \"/p\"\n"), None, [], None).unwrap();
+        let saved = Library::parse(Some("[storage.box]\nkind = \"dropbox\"\nfolder = \"pdfs\"\n\n[storage.here]\nkind = \"local\"\npath = \"/p\"\n"), None, [], None).unwrap();
         assert_eq!(SetupForm::new(Kind::Storage, "box", &saved).values, ["box", "dropbox", "pdfs", ""]);
         assert_eq!(SetupForm::new(Kind::Storage, "here", &saved).values, ["here", "local", "/p"]);
 

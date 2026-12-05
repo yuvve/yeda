@@ -1,5 +1,5 @@
 //! PDF storage on a remote: WebDAV or Dropbox behind one set of operations. The `secret` every
-//! function takes is what the secret store holds for the location: the WebDAV password, or the
+//! function takes is what the secret store holds for the storage: the WebDAV password, or the
 //! Dropbox refresh token.
 
 use crate::{MAX_BYTES, dropbox, webdav};
@@ -51,7 +51,7 @@ pub fn upload(remote: &Remote, secret: &str, path: &str, bytes: &[u8]) -> Result
     }
 }
 
-/// Tests the credentials, and creates the location's folder if it is missing.
+/// Tests the credentials, and creates the storage's folder if it is missing.
 pub fn login(remote: &Remote, secret: &str) -> Result<()> {
     match remote {
         Remote::Webdav(d) => webdav::login(d, secret),
@@ -99,14 +99,14 @@ pub(crate) fn check_status(what: &str, status: u16, body: &str) -> Result<()> {
     }
 }
 
-/// The OAuth client a Dropbox location signs in with: the one yeda was built with, or the
-/// `client_id` the location names.
+/// The OAuth client a Dropbox storage signs in with: the one yeda was built with, or the
+/// `client_id` the storage names.
 pub(crate) fn client_id(cloud: &Cloud, built_in: &str) -> Result<String> {
     if let Some(id) = cloud.client_id.as_deref().filter(|id| !id.is_empty()) {
         return Ok(id.into());
     }
     if built_in.is_empty() {
-        bail!("this build of yeda has no Dropbox app; register your own and set client_id on the location (see :help storage)");
+        bail!("this build of yeda has no Dropbox app; register your own and set client_id on the storage (see :help storage)");
     }
     Ok(built_in.into())
 }

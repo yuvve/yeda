@@ -27,8 +27,9 @@ mkdir -p "$dest/config/yeda"
 cat > "$dest/config/yeda/config.toml" <<EOF
 library = "$dest/library"
 
-[locations]
-papers = "$dest/pdfs"
+[storage.papers]
+kind = "local"
+path = "$dest/pdfs"
 EOF
 
 cat <<EOF

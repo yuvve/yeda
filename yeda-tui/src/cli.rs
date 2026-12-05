@@ -160,7 +160,7 @@ pub struct AttachArgs {
     key: String,
     #[arg(value_name = "FILE.pdf", value_hint = ValueHint::FilePath)]
     file: String,
-    #[arg(long, value_name = "LOCATION")]
+    #[arg(long, value_name = "STORAGE")]
     to: Option<String>,
 }
 
@@ -180,7 +180,7 @@ pub struct FetchArgs {
     lib: LibArg,
     #[arg(value_name = "KEY", add = ArgValueCandidates::new(key_candidates))]
     keys: Vec<String>,
-    #[arg(long, value_name = "LOCATION")]
+    #[arg(long, value_name = "STORAGE")]
     to: Option<String>,
     #[arg(long)]
     no_window: bool,
@@ -554,28 +554,28 @@ fn new(lib: &Library, dir: &Path, a: &NewArgs) -> Result<()> {
     Ok(())
 }
 
-/// The location named by `--to`, else `fallback`, else the only one there is; with its remote secret.
-fn location(lib: &Library, to: Option<&str>, fallback: Option<&String>) -> Result<(String, Option<String>)> {
-    let names: Vec<&String> = lib.locations.keys().chain(lib.remotes.keys()).collect();
-    let location = match (to, fallback, names.as_slice()) {
+/// The storage named by `--to`, else `fallback`, else the only one there is; with its remote secret.
+fn storage_named(lib: &Library, to: Option<&str>, fallback: Option<&String>) -> Result<(String, Option<String>)> {
+    let names: Vec<&String> = lib.folders.keys().chain(lib.remotes.keys()).collect();
+    let storage = match (to, fallback, names.as_slice()) {
         (Some(l), ..) => l.to_string(),
         (None, Some(l), _) => l.clone(),
         (None, None, [only]) => only.to_string(),
-        _ => bail!("name a location with --to: {}", names.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")),
+        _ => bail!("name a storage with --to: {}", names.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")),
     };
-    anyhow::ensure!(names.contains(&&location), "no location named '{location}'");
-    let password = lib.remotes.get(&location).map(|r| crate::remote_secret(&location, r)).transpose()?;
-    Ok((location, password))
+    anyhow::ensure!(names.contains(&&storage), "no storage named '{storage}'");
+    let password = lib.remotes.get(&storage).map(|r| crate::remote_secret(&storage, r)).transpose()?;
+    Ok((storage, password))
 }
 
 fn attach(lib: &Library, dir: &Path, a: &AttachArgs) -> Result<()> {
     let key = &a.key;
     let r = &lib.refs[ops::ref_index(lib, key)?];
-    let (location, password) = location(lib, a.to.as_deref(), None)?;
-    let r = ops::attach_file(lib, r, &ops::expand_home(&a.file), &location, password.as_deref())?;
+    let (storage, password) = storage_named(lib, a.to.as_deref(), None)?;
+    let r = ops::attach_file(lib, r, &ops::expand_home(&a.file), &storage, password.as_deref())?;
     yeda_fs::apply(dir, [lib.save(&r)?])?;
     let pdf = r.pdfs.last().unwrap();
-    eprintln!("attached {}:{} as PDF {}", pdf.location, pdf.path, pdf.id);
+    eprintln!("attached {}:{} as PDF {}", pdf.storage, pdf.path, pdf.id);
     Ok(())
 }
 
@@ -586,18 +586,18 @@ fn detach(lib: &Library, dir: &Path, a: &DetachArgs) -> Result<()> {
         (Some(id), pdfs) => pdfs.iter().find(|p| p.id == id).with_context(|| format!("{key} has no PDF {id}"))?,
         (None, []) => bail!("{key} has no PDF"),
         (None, [only]) => only,
-        (None, pdfs) => bail!("{key} has several PDFs; pick one with --pdf: {}", pdfs.iter().map(|p| format!("{} ({}:{})", p.id, p.location, p.path)).collect::<Vec<_>>().join(", ")),
+        (None, pdfs) => bail!("{key} has several PDFs; pick one with --pdf: {}", pdfs.iter().map(|p| format!("{} ({}:{})", p.id, p.storage, p.path)).collect::<Vec<_>>().join(", ")),
     }
     .clone();
     r.pdfs.retain(|p| p.id != pdf.id);
     yeda_fs::apply(dir, [lib.save(&r)?, yeda_core::Effect::remove(library::pdf_annotations_dir(key, &pdf))])?;
-    eprintln!("detached {}:{}", pdf.location, pdf.path);
+    eprintln!("detached {}:{}", pdf.storage, pdf.path);
     Ok(())
 }
 
 fn fetch_pdfs(lib: &mut Library, dir: &Path, a: &FetchArgs) -> Result<()> {
     let keys = keys(lib, &a.keys)?;
-    let (location, password) = location(lib, a.to.as_deref(), lib.fulltext.location.as_ref())?;
+    let (storage, password) = storage_named(lib, a.to.as_deref(), lib.fulltext.storage.as_ref())?;
     let refs: Vec<&Ref> = keys.iter().filter_map(|k| lib.get(k)).collect();
     let request = ops::fetch_request(lib, refs, !a.no_window, None);
     anyhow::ensure!(!request.items.is_empty(), "they already have PDFs");
@@ -617,7 +617,7 @@ fn fetch_pdfs(lib: &mut Library, dir: &Path, a: &FetchArgs) -> Result<()> {
                     if verify {
                         ops::check_download(&lib.refs[i], &file)?;
                     }
-                    let r = ops::attach_file(lib, &lib.refs[i], &file, &location, password.as_deref())?;
+                    let r = ops::attach_file(lib, &lib.refs[i], &file, &storage, password.as_deref())?;
                     yeda_fs::apply(dir, [lib.save(&r)?])?;
                     lib.refs[i] = r;
                     let _ = std::fs::remove_file(&file);
@@ -644,9 +644,9 @@ fn cache(lib: &Library, a: &RefsArgs) -> Result<()> {
     let mut passwords: HashMap<String, String> = HashMap::new();
     let mut failed = 0;
     for (n, (remote, path)) in pdfs.iter().enumerate() {
-        let account = yeda_secrets::remote_account(remote.location, remote.remote);
+        let account = yeda_secrets::remote_account(remote.storage, remote.remote);
         if !passwords.contains_key(&account) {
-            passwords.insert(account.clone(), crate::remote_secret(remote.location, remote.remote)?);
+            passwords.insert(account.clone(), crate::remote_secret(remote.storage, remote.remote)?);
         }
         eprint!("\r{}/{}", n + 1, pdfs.len());
         match ops::sync_pdf(remote.remote, &passwords[&account], &remote.path, path) {
