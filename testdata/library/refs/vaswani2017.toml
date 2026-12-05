@@ -13,5 +13,5 @@ url = "https://arxiv.org/abs/1706.03762"
 
 [[pdf]]
 id = "1"
-location = "papers"
+storage = "papers"
 path = "vaswani2017/vaswani2017.pdf"

@@ -53,7 +53,7 @@ One row per paper, one column per question, filled in by an LLM (`:summarize`). 
 - **Script:** most commands run without the TUI and pipe keys: `yeda search coll:thesis | yeda cite - --format apa`.
 - **Complete:** Tab completes subcommands, options and citation keys: add `source <(yeda completions bash)` to `~/.bashrc` (`zsh` likewise in `~/.zshrc`), or `yeda completions fish | source` to fish's `config.fish`.
 
-Every action is a command with a rebindable key: [keys and commands](yeda-tui/KEYS.md), [the reader's keys](yeda-tui/../yeda-reader/KEYS.md). Inside yeda, `?` lists them and `:help` is the guide. LLM providers, secrets, PDF locations and the library format are in [CONFIG.md](yeda-tui/../CONFIG.md).
+Every action is a command with a rebindable key: [keys and commands](yeda-tui/KEYS.md), [the reader's keys](yeda-tui/../yeda-reader/KEYS.md). Inside yeda, `?` lists them and `:help` is the guide. LLM providers, secrets, PDF storage and the library format are in [CONFIG.md](yeda-tui/../CONFIG.md).
 
 ## Requirements
 yeda runs on Linux only; macOS and Windows have no secret store backend yet ([#292](https://github.com/yuvve/yeda/issues/292)).
@@ -78,7 +78,7 @@ Install the APK from the [latest release](https://github.com/yuvve/yeda/releases
 
 ### Getting started
 
-On first start, pick the library folder and allow all-files access. Get a library onto the device by syncing its folder with Syncthing, or by cloning its git repository from the settings. When a PDF location's folder isn't found on the device, the app asks for it once.
+On first start, pick the library folder and allow all-files access. Get the library onto the device by syncing its folder with Syncthing or cloning its git repository from Settings. If the app can't find a folder for PDF storage, it asks you to pick one when you open a PDF.
 
 ### Features
 
@@ -87,7 +87,7 @@ On first start, pick the library folder and allow all-files access. Get a librar
 - **Reader:** the same as on the desktop, with Zotero-compatible annotations, column mode and a pen mode (the pen draws, a finger pans, a palm is ignored). An e-ink mode (Settings → Display → E-ink screen) shows one page at a time, turned by swiping, with black ink.
 - **Open with:** PDFs from outside the library open with their annotations in a `<file>.annotations/` folder.
 - **Sync:** commits, merges `origin` and pushes over HTTPS. Conflicting annotation files are merged annotation by annotation; any other conflict stops the sync.
-- **PDFs:** from local folders, WebDAV or Dropbox. Passwords and tokens are kept in the Android Keystore. Settings has the form that adds a storage location.
+- **PDFs:** from local folders, WebDAV or Dropbox. Passwords and tokens are kept in the Android Keystore. Add WebDAV or Dropbox under Settings → PDF storage.
 
 The app icon is from Flaticon: [Knowledge graph icons created by Jagat Icon - Flaticon](https://www.flaticon.com/free-icons/knowledge-graph).
 <!-- /yeda-android -->

@@ -1,4 +1,4 @@
-[locations.papers]
+[storage.papers]
 kind = "local"
 path = "~/yeda-pdfs"
 

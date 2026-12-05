@@ -37,8 +37,8 @@ pub type LoadImage<'a> = dyn FnMut(&ImageSource) -> Option<Vec<u8>> + 'a;
 /// `linked` is Zotero's base folder for relative linked files (its `baseAttachmentPath` setting).
 pub fn import(db: &Connection, zotero: &Path, linked: Option<&Path>, mut lib: Library, home: Option<&Path>, image: &mut LoadImage) -> Result<(String, Vec<Effect>)> {
     let mut effects = Vec::new();
-    let mut new_locations = Vec::new();
-    ensure_location(&mut lib, &mut new_locations, "zotero", &zotero.join("storage"));
+    let mut new_storage = Vec::new();
+    ensure_storage(&mut lib, &mut new_storage, "zotero", &zotero.join("storage"));
 
     let imported: HashSet<String> = lib
         .refs
@@ -132,8 +132,8 @@ pub fn import(db: &Connection, zotero: &Path, linked: Option<&Path>, mut lib: Li
             let Some(file) = file else { continue };
             // Linked files can be anywhere: under the home folder, else under the root.
             match home.filter(|h| file.starts_with(h)) {
-                Some(home) => ensure_location(&mut lib, &mut new_locations, "home", home),
-                None => ensure_location(&mut lib, &mut new_locations, "files", file.ancestors().last().unwrap_or(file)),
+                Some(home) => ensure_storage(&mut lib, &mut new_storage, "home", home),
+                None => ensure_storage(&mut lib, &mut new_storage, "files", file.ancestors().last().unwrap_or(file)),
             }
             if let Some(mut pdf) = locate(&lib, file) {
                 pdf.id = library::next_pdf_id(&r);
@@ -180,13 +180,13 @@ pub fn import(db: &Connection, zotero: &Path, linked: Option<&Path>, mut lib: Li
         }
     }
     effects.push(lib.update_config(|t| {
-        let locations = config_section(t, "locations")?;
-        for (name, base) in &new_locations {
+        let storage = config_section(t, "storage")?;
+        for (name, base) in &new_storage {
             let shown = match home.map(|h| base.strip_prefix(h)) {
                 Some(Ok(rest)) => format!("~/{}", rest.display()),
                 _ => base.display().to_string(),
             };
-            locations.insert(name.clone(), crate::library::local_location(shown.trim_end_matches('/')));
+            storage.insert(name.clone(), crate::library::local_storage(shown.trim_end_matches('/')));
         }
         let tag_colors = config_section(t, "tag_colors")?;
         for (tag, color) in colors {
@@ -504,22 +504,22 @@ fn query_strings(db: &Connection, sql: &str, id: i64) -> Result<Vec<String>> {
 }
 
 fn locate(lib: &Library, file: &Path) -> Option<Pdf> {
-    lib.locations
+    lib.folders
         .iter()
         .filter(|(_, base)| file.starts_with(base))
         .max_by_key(|(_, base)| base.components().count())
-        .map(|(name, base)| Pdf { id: String::new(), location: name.clone(), path: file.strip_prefix(base).unwrap().to_string_lossy().into() })
+        .map(|(name, base)| Pdf { id: String::new(), storage: name.clone(), path: file.strip_prefix(base).unwrap().to_string_lossy().into() })
 }
 
-fn ensure_location(lib: &mut Library, new: &mut Vec<(String, PathBuf)>, name: &str, base: &Path) {
+fn ensure_storage(lib: &mut Library, new: &mut Vec<(String, PathBuf)>, name: &str, base: &Path) {
     if locate(lib, base).is_some() {
         return;
     }
     let name = std::iter::once(name.to_string())
         .chain((2..).map(|n| format!("{name}_{n}")))
-        .find(|n| !lib.locations.contains_key(n))
+        .find(|n| !lib.folders.contains_key(n))
         .unwrap();
-    lib.locations.insert(name.clone(), base.into());
+    lib.folders.insert(name.clone(), base.into());
     new.push((name, base.into()));
 }
 
