@@ -4,6 +4,7 @@ mod git;
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::ipc::Response;
@@ -136,18 +137,92 @@ fn library(app: AppHandle) -> Res<Option<PathBuf>> {
 
 #[tauri::command]
 fn set_library(app: AppHandle, state: State<Shared>, path: PathBuf) -> Res<()> {
+    if !yeda_fs::is_library(&path) {
+        return Err(format!("{} has no yeda library (no yeda.toml or refs/); pick the folder the library is synced to", path.display()));
+    }
     update_settings(&app, |s| s.library = Some(path)).map_err(err)?;
     state.change(&app, |_| Ok(()))
 }
 
 #[tauri::command]
 fn set_storage(app: AppHandle, state: State<Shared>, name: String, path: PathBuf) -> Res<()> {
-    let path = path.to_string_lossy().into_owned();
+    let path = path.to_string_lossy();
     let mut edit = Ok(());
     update_settings(&app, |s| edit = config_section(&mut s.machine, "storage").map(|l| drop(l.insert(name, library::local_storage(&path)))))
         .map_err(err)?;
     edit.map_err(err)?;
     state.change(&app, |_| Ok(()))
+}
+
+fn pdf_storage(lib: &Library) -> impl Iterator<Item = &str> {
+    lib.refs.iter().flat_map(|r| r.pdfs.iter().map(|p| p.storage.as_str()))
+}
+
+#[derive(Serialize)]
+struct StorageRow {
+    name: String,
+    kind: &'static str,
+    label: String,
+    pdfs: usize,
+    state: &'static str,
+}
+
+fn storage_rows(lib: &Library, has_secret: impl Fn(&str, &library::Remote) -> bool) -> Vec<StorageRow> {
+    let mut counts = BTreeMap::new();
+    for name in lib.folders.keys().chain(lib.remotes.keys()) {
+        counts.insert(name.as_str(), 0);
+    }
+    for name in pdf_storage(lib) {
+        *counts.entry(name).or_default() += 1;
+    }
+    counts
+        .into_iter()
+        .map(|(name, pdfs)| {
+            let (kind, label, state) = if let Some(remote) = lib.remotes.get(name) {
+                let state = if has_secret(name, remote) {
+                    "ready"
+                } else {
+                    match remote {
+                        library::Remote::Webdav(_) => "needsPassword",
+                        library::Remote::Dropbox(_) => "needsSignIn",
+                    }
+                };
+                (remote.kind(), remote.label(), state)
+            } else {
+                let (label, state) = match lib.folders.get(name) {
+                    Some(path) if path.is_dir() => (path.to_string_lossy().into_owned(), "ready"),
+                    Some(path) => (format!("{} is not on this phone", path.display()), "needsFolder"),
+                    None => ("a folder on another device".into(), "needsFolder"),
+                };
+                ("local", label, state)
+            };
+            StorageRow { name: name.into(), kind, label, pdfs, state }
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn storage_list(app: AppHandle, state: State<Shared>) -> Res<Vec<StorageRow>> {
+    state.with(&app, |b| {
+        Ok(storage_rows(&b.lib, |name, remote| matches!(yeda_secrets::get_as(&yeda_secrets::remote_account(name, remote), remote.alias()), Ok(Some(_)))))
+    })
+}
+
+#[tauri::command]
+fn add_storage_folder(app: AppHandle, state: State<Shared>, name: String, path: PathBuf) -> Res<()> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("give the storage a name".into());
+    }
+    state.with(&app, |b| {
+        let lib = &b.lib;
+        anyhow::ensure!(
+            !lib.folders.contains_key(name) && !lib.remotes.contains_key(name) && !pdf_storage(lib).any(|s| s == name),
+            "a storage named '{name}' exists already; connect it from the list"
+        );
+        Ok(())
+    })?;
+    set_storage(app, state, name.into(), path)
 }
 
 /// `settings.toml` as text, for editing.
@@ -491,6 +566,33 @@ fn save_storage(app: &AppHandle, state: &Shared, name: String, remote: &library:
     })
 }
 
+async fn check_and_keep(name: &str, remote: library::Remote, secret: String) -> Res<()> {
+    let account = yeda_secrets::remote_account(name, &remote);
+    tauri::async_runtime::spawn_blocking(move || {
+        yeda_net::remote::login(&remote, &secret)?;
+        yeda_secrets::set(&account, &secret)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
+}
+
+#[tauri::command]
+async fn connect_webdav(app: AppHandle, state: State<'_, Shared>, name: String, password: String) -> Res<()> {
+    let remote = state.with(&app, |b| {
+        b.lib.remotes.get(&name).filter(|r| matches!(r, library::Remote::Webdav(_))).cloned().with_context(|| format!("no WebDAV storage named '{name}'"))
+    })?;
+    check_and_keep(&name, remote, password).await
+}
+
+#[tauri::command]
+async fn connect_dropbox(app: AppHandle, state: State<'_, Shared>, name: String, token: String) -> Res<()> {
+    let remote = state.with(&app, |b| {
+        b.lib.remotes.get(&name).filter(|r| matches!(r, library::Remote::Dropbox(_))).cloned().with_context(|| format!("no Dropbox storage named '{name}'"))
+    })?;
+    check_and_keep(&name, remote, token).await
+}
+
 /// Tests a WebDAV login, then keeps the password in the Keystore and `[storage.<name>]` in yeda.toml.
 #[tauri::command]
 async fn setup_webdav(app: AppHandle, state: State<'_, Shared>, name: String, url: String, user: String, password: String) -> Res<()> {
@@ -500,9 +602,7 @@ async fn setup_webdav(app: AppHandle, state: State<'_, Shared>, name: String, ur
     }
     yeda_core::require_https(&url).map_err(err)?;
     let remote = library::Remote::Webdav(library::Dav { url, user, alias: None });
-    let (login, pw) = (remote.clone(), password.clone());
-    tauri::async_runtime::spawn_blocking(move || yeda_net::remote::login(&login, &pw)).await.map_err(|e| e.to_string())?.map_err(err)?;
-    yeda_secrets::set(&yeda_secrets::remote_account(&name, &remote), &password).map_err(err)?;
+    check_and_keep(&name, remote.clone(), password).await?;
     save_storage(&app, &state, name, &remote)
 }
 
@@ -518,9 +618,7 @@ async fn setup_dropbox(app: AppHandle, state: State<'_, Shared>, name: String, f
         return Err("give the storage a name".into());
     }
     let remote = library::Remote::Dropbox(dropbox_of(folder));
-    let (login, secret) = (remote.clone(), token.clone());
-    tauri::async_runtime::spawn_blocking(move || yeda_net::remote::login(&login, &secret)).await.map_err(|e| e.to_string())?.map_err(err)?;
-    yeda_secrets::set(&yeda_secrets::remote_account(&name, &remote), &token).map_err(err)?;
+    check_and_keep(&name, remote.clone(), token).await?;
     save_storage(&app, &state, name, &remote)
 }
 
@@ -668,6 +766,10 @@ fn browser_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
         library,
         set_library,
         set_storage,
+        storage_list,
+        add_storage_folder,
+        connect_webdav,
+        connect_dropbox,
         setup_webdav,
         setup_dropbox,
         refresh,
@@ -715,4 +817,36 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn storage_rows_include_unconfigured_pdf_folders() {
+        let papers = std::env::temp_dir().join(format!("yeda-storage-rows-{}", std::process::id()));
+        std::fs::create_dir(&papers).unwrap();
+        let shared = r#"
+[storage.box]
+kind = "dropbox"
+[storage.dav]
+kind = "webdav"
+url = "https://dav.example/"
+user = "me"
+"#;
+        let device = format!("[storage.papers]\nkind = \"local\"\npath = {:?}\n", papers);
+        let pdf = |id: u8, storage: &str| format!("[[pdf]]\nid = \"{id}\"\nstorage = \"{storage}\"\npath = \"{id}.pdf\"\n");
+        let refs = [("a".into(), pdf(1, "papers") + &pdf(2, "box")), ("b".into(), pdf(1, "papers") + &pdf(2, "zotero"))];
+        let lib = Library::parse(Some(shared), Some(&device), refs, None).unwrap();
+        let rows = storage_rows(&lib, |name, _| name == "dav");
+        std::fs::remove_dir(&papers).unwrap();
+        let states: Vec<_> = rows.iter().map(|r| (r.name.as_str(), r.kind, r.state, r.pdfs)).collect();
+        assert_eq!(
+            states,
+            [("box", "dropbox", "needsSignIn", 1), ("dav", "webdav", "ready", 0), ("papers", "local", "ready", 2), ("zotero", "local", "needsFolder", 1)]
+        );
+        assert_eq!(rows[2].label, papers.to_string_lossy());
+        assert_eq!(rows[3].label, "a folder on another device");
+    }
 }

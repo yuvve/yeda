@@ -80,13 +80,25 @@ type OpenRef =
 	| { status: 'needsSignIn'; storage: string; label: string }
 	| { status: 'synced'; message: string };
 
+interface StorageRow {
+	name: string;
+	kind: 'local' | 'webdav' | 'dropbox';
+	label: string;
+	pdfs: number;
+	state: 'ready' | 'needsFolder' | 'needsPassword' | 'needsSignIn';
+}
+
+const STORAGE_STATE: Record<StorageRow['state'], string> = {
+	ready: '✓ connected', needsFolder: 'folder not chosen', needsPassword: 'password needed', needsSignIn: 'not signed in',
+};
+
 const STYLE = `
 .yeda { position: fixed; inset: 0; z-index: 10000; display: flex; flex-direction: column; background: #fff; color: #000;
 	font: 18px sans-serif; }
 .yeda * { box-sizing: border-box; transition: none !important; animation: none !important; }
 .yeda button, .yeda input, .yeda select, .yeda textarea { font: inherit; padding: 10px 14px; border: 2px solid #000;
 	background: #fff; color: #000; border-radius: 0; }
-.yeda .bar { display: flex; gap: 8px; padding: 8px; border-bottom: 2px solid #000; align-items: center; flex-wrap: wrap; }
+.yeda .bar:not([hidden]) { display: flex; gap: 8px; padding: 8px; border-bottom: 2px solid #000; align-items: center; flex-wrap: wrap; }
 .yeda .bar input { flex: 1; min-width: 8em; }
 .yeda main { flex: 1; overflow: auto; padding: 8px; }
 .yeda .status { padding: 8px; border-top: 2px solid #000; min-height: 1.5em; font-size: 14px; overflow-wrap: anywhere; }
@@ -143,10 +155,9 @@ export function showBrowser(openReader: () => void): () => boolean {
 	const filterButton = h('button');
 	const sortButton = h('button', { onclick: () => showSortMenu() });
 	const syncButton = button('⟳', () => run(sync));
-	const root = h('div', { className: 'yeda' },
-		h('div', { className: 'bar' }, filterButton, search, button('Filter', () => run(showFilterForm)),
-			sortButton, syncButton, button('⚙', () => showSettings())),
-		main, status);
+	const bar = h('div', { className: 'bar' }, filterButton, search, button('Filter', () => run(showFilterForm)),
+		sortButton, syncButton, button('⚙', () => run(showSettings)));
+	const root = h('div', { className: 'yeda' }, bar, main, status);
 	document.body.append(style, root);
 
 	let overview: Overview = { sidebar: [], statuses: [], filter_fields: [], sort_fields: [], storage: [], git: null };
@@ -246,6 +257,7 @@ export function showBrowser(openReader: () => void): () => boolean {
 		}));
 		show(h('div', { className: 'meta' }, `${rows.length} references`), saveSearch, list);
 		atList = true;
+		bar.hidden = false;
 	}
 
 	/** Android's `window.prompt` ignores its default value, so the current colour needs a form. */
@@ -397,17 +409,14 @@ export function showBrowser(openReader: () => void): () => boolean {
 	}
 
 	/** Asks for a password in a masked field and saves it in the Keystore; false if cancelled. */
-	function askPassword(account: string, label: string, rejected: boolean): Promise<boolean> {
+	function askPassword(label: string, rejected: boolean, git: boolean, save: (secret: string) => Promise<unknown>): Promise<boolean> {
 		return new Promise((resolve) => {
 			const input = h('input', { type: 'password', autocomplete: 'off' });
 			const done = async (ok: boolean) => {
-				const saved = ok && !!input.value && await run(async () => {
-					await invoke('set_secret', { account, secret: input.value });
-					return true;
-				});
-				resolve(!!saved);
+				if (!ok) return resolve(false);
+				if (input.value && await run(async () => { await save(input.value); return true; })) resolve(true);
 			};
-			const git = account.startsWith('git:');
+			const exitOnBack = bar.hidden && atList;
 			const what = git ? 'fine-grained access token' : 'password';
 			show(h('h2', {}, what[0].toUpperCase() + what.slice(1)),
 				h('p', {}, rejected ? `The server rejected the ${what} for ${label}.` : `The ${what} for ${label}:`), input,
@@ -416,6 +425,7 @@ export function showBrowser(openReader: () => void): () => boolean {
 					'with the library\'s repository chosen. Permissions: Contents, read and write.'),
 				h('p', { className: 'meta' }, 'It is kept in the Android Keystore, never in the library.'),
 				h('div', { className: 'actions' }, button('OK', () => done(true)), button('Cancel', () => done(false))));
+			atList = exitOnBack;
 			input.focus();
 		});
 	}
@@ -428,15 +438,19 @@ export function showBrowser(openReader: () => void): () => boolean {
 		await showList();
 	}
 
-	async function cloneLibrary(url: string) {
+	async function cloneLibrary(url: string, then: () => Promise<void>) {
 		const path = await pickFolder();
 		if (!path) return;
 		say('cloning…');
 		const result = await withPassword(() => invoke<OpenRef>('git_clone', { url, path }));
-		if (result?.status !== 'synced') return say('clone cancelled');
+		if (result?.status !== 'synced') {
+			say('clone cancelled');
+			await showLibraryStep();
+			return;
+		}
 		say(`cloned into ${path}`);
 		await refresh();
-		await showList();
+		await then();
 	}
 
 	/** Runs a command that may need a password, asking for it until it succeeds or is cancelled. */
@@ -448,7 +462,8 @@ export function showBrowser(openReader: () => void): () => boolean {
 				return null;
 			}
 			if (result.status !== 'needsPassword') return result;
-			if (!(await askPassword(result.account, result.label, result.rejected))) return null;
+			if (!(await askPassword(result.label, result.rejected, result.account.startsWith('git:'),
+				secret => invoke('set_secret', { account: result.account, secret })))) return null;
 		}
 	}
 
@@ -525,28 +540,100 @@ export function showBrowser(openReader: () => void): () => boolean {
 			h('div', { className: 'actions' }, button('Save', save)));
 	}
 
-	async function showSettings() {
-		if (!hasFileAccess()) {
-			show(h('p', {}, 'yeda needs access to all files to read and write the library folder.'),
-				button('Grant file access', () => requestFileAccess().then(showSettings)));
-			return;
-		}
+	async function showSetup() {
+		bar.hidden = true;
+		if (hasFileAccess()) return showLibraryStep();
+		show(h('p', {}, 'yeda needs access to all files to read and write the library folder.'),
+			button('Grant file access', () => run(async () => {
+				await requestFileAccess();
+				await showSetup();
+			})));
+		atList = true;
+	}
+
+	async function showLibraryStep() {
 		const library = await invoke<string | null>('library');
-		const cloneUrl = h('input', { type: 'url', placeholder: 'https://github.com/user/library.git' });
-		show(button('← Back', () => run(showList)), h('h2', {}, 'Library folder'), h('p', {}, library ?? 'None chosen'),
-			button('Choose library folder', () => run(async () => {
-				const path = await pickFolder();
-				if (!path) return;
-				await invoke('set_library', { path });
-				await refresh();
-				await showList();
-			})),
-			h('h2', {}, 'Git'),
-			overview.git
-				? h('div', {}, h('p', {}, overview.git), button('Sync now', () => run(sync)))
-				: h('div', {}, h('p', { className: 'meta' }, 'Clone a library repository over HTTPS into an empty folder; it becomes the library.'),
-					cloneUrl, button('Clone into a folder', () => cloneUrl.value.trim() && run(() => cloneLibrary(cloneUrl.value.trim())))),
-			h('h2', {}, 'PDF storage'), storageForm(),
+		bar.hidden = true;
+		const step = (...children: Child[]) => {
+			show(h('h2', {}, 'Your library'), ...children);
+			atList = !library;
+		};
+		const back = button('← Back', () => run(showLibraryStep));
+		step(h('p', {}, 'yeda on the phone opens a library made on a computer with ', h('code', {}, 'yeda init'), '. How is it getting to this phone?'),
+			h('div', { className: 'actions' },
+				button("It's synced to this phone (Syncthing)", () => run(async () => {
+					const path = await pickFolder();
+					if (!path) return;
+					await invoke('set_library', { path });
+					await refresh();
+					say('');
+					await showStorage(true);
+				})),
+				button('Clone it with git', () => {
+					const url = h('input', { type: 'url', placeholder: 'https://github.com/user/library.git' });
+					step(url, h('div', { className: 'actions' },
+						button('Clone into an empty folder', () => url.value.trim() && run(() => cloneLibrary(url.value.trim(), () => showStorage(true)))),
+						back));
+				}),
+				button("I don't have a library yet", () => step(
+					h('p', {}, 'Install yeda on a computer and run ', h('code', {}, 'yeda init'),
+						'. Choose a Git remote or Syncthing there so the library reaches this phone, then come back.'),
+					back)),
+				!!library && button('← Back', () => run(showSettings))));
+	}
+
+	async function showStorage(wizard: boolean) {
+		const rows = await invoke<StorageRow[]>('storage_list');
+		const items = rows.map(({ name, label, pdfs, kind, state }) => {
+			const action = kind === 'local' ? (state === 'ready' ? 'Change folder' : 'Choose folder')
+				: kind === 'webdav' ? 'Enter password' : 'Sign in to Dropbox';
+			return h('li', {}, h('strong', {}, name), h('div', { className: 'meta' }, `${label} · ${pdfs} PDFs`),
+				h('div', { className: 'meta' }, STORAGE_STATE[state]),
+				button(action, () => run(async () => {
+					switch (kind) {
+						case 'local': {
+							const path = await pickFolder();
+							if (!path) return;
+							await invoke('set_storage', { name, path });
+							if (!wizard) await refresh();
+							break;
+						}
+						case 'webdav':
+							if (!(await askPassword(label, false, false, password => invoke('connect_webdav', { name, password })))) {
+								await showStorage(wizard);
+								return;
+							}
+							break;
+						case 'dropbox': {
+							const token = await signInDropbox();
+							if (!token) return say('Dropbox sign-in cancelled');
+							await invoke('connect_dropbox', { name, token });
+							break;
+						}
+					}
+					say(`connected ${name}`);
+					await showStorage(wizard);
+				})));
+		});
+		bar.hidden = wizard;
+		show(h('h2', {}, 'PDF storage'),
+			h('p', {}, "Where this library's PDFs are kept. Connect each one you want to read on this phone."),
+			items.length ? h('ul', {}, ...items) : h('p', {}, 'This library has no PDF storage yet. Add one here, or on the computer with :setup storage.'),
+			h('div', { className: 'actions' }, button('Add storage', () => showAddStorage(wizard)), wizard
+				? button('Done', () => run(async () => { await refresh(); await showList(); }))
+				: button('← Back', () => run(showSettings))));
+	}
+
+	async function showSettings() {
+		if (!hasFileAccess()) return showSetup();
+		const library = await invoke<string | null>('library');
+		bar.hidden = false;
+		show(button('← Back', () => run(showList)), h('h2', {}, 'Library'), h('p', {}, library ?? 'None chosen'),
+			button('Change library', () => run(showLibraryStep)),
+			overview.git && h('section', {}, h('h2', {}, 'Git'), h('p', {}, overview.git), button('Sync now', () => run(sync))),
+			h('h2', {}, 'PDF storage'),
+			h('p', { className: 'meta' }, "Where the library's PDFs are kept, and which ones this phone can open."),
+			button('PDF storage', () => run(() => showStorage(false))),
 			h('h2', {}, 'Settings file'),
 			h('p', { className: 'meta' }, 'settings.toml: the library folder, and [storage] folders on this phone.'),
 			button('Edit settings.toml', () => run(showSettingsFile)),
@@ -557,29 +644,40 @@ export function showBrowser(openReader: () => void): () => boolean {
 			h('p', { className: 'meta' }, 'App icon: Knowledge graph icons created by Jagat Icon - Flaticon (flaticon.com/free-icons/knowledge-graph)'));
 	}
 
-	function storageForm() {
+	function showAddStorage(wizard: boolean) {
 		const field = (placeholder: string, type = 'text') => h('input', { type, placeholder, autocapitalize: 'off' });
-		const kinds = { webdav: 'WebDAV', dropbox: 'Dropbox' };
+		const kinds = { folder: 'Folder on this phone', webdav: 'WebDAV', dropbox: 'Dropbox' };
 		const kind = h('select', {}, ...Object.entries(kinds).map(([value, label]) => h('option', { value }, label)));
 		const name = field('name, e.g. papers');
 		const where = field('https://dav.example.com/pdfs/', 'url'), user = field('user'), password = field('password', 'password');
 		const hint = h('p', { className: 'meta' });
 		const sync = () => {
-			const dropbox = kind.value === 'dropbox';
-			user.hidden = password.hidden = dropbox;
-			test.textContent = dropbox ? 'Sign in and save' : 'Test and save';
+			const folder = kind.value === 'folder', dropbox = kind.value === 'dropbox';
+			where.hidden = folder;
+			user.hidden = password.hidden = folder || dropbox;
+			test.textContent = folder ? 'Choose folder and save' : dropbox ? 'Sign in and save' : 'Test and save';
 			where.placeholder = dropbox ? 'folder in the Dropbox app folder, e.g. pdfs' : 'https://dav.example.com/pdfs/';
-			hint.textContent = dropbox
-				? 'Opens the Dropbox app, or the browser without it; allow yeda there and the storage is saved.'
-				: 'Adds or replaces [storage.<name>] in yeda.toml after a test login; the password goes to the Keystore.';
+			hint.textContent = folder
+				? 'PDFs you add on this phone are copied into this folder. Other devices see the storage by name and choose their own folder for it.'
+				: dropbox
+					? 'Opens the Dropbox app, or the browser without it; allow yeda there and the storage is saved.'
+					: 'Adds or replaces [storage.<name>] in yeda.toml after a test login; the password goes to the Keystore.';
 		};
 		kind.addEventListener('change', sync);
 		const saved = async () => {
 			say(`saved storage ${name.value.trim()}`);
 			await refresh();
-			await showSettings();
+			await showStorage(wizard);
 		};
 		const test = button('Test and save', () => run(async () => {
+			if (kind.value === 'folder') {
+				if (!name.value.trim()) throw new Error('give the storage a name');
+				const path = await pickFolder();
+				if (!path) return;
+				await invoke('add_storage_folder', { name: name.value, path });
+				await saved();
+				return;
+			}
 			if (kind.value === 'webdav') {
 				await invoke('setup_webdav', { name: name.value, url: where.value, user: user.value, password: password.value });
 				await saved();
@@ -595,7 +693,8 @@ export function showBrowser(openReader: () => void): () => boolean {
 			await saved();
 		}));
 		sync();
-		return h('div', {}, hint, kind, name, where, user, password, test);
+		show(h('h2', {}, 'Add storage'), hint, kind, name, where, user, password,
+			h('div', { className: 'actions' }, test, button('← Back', () => run(() => showStorage(wizard)))));
 	}
 
 	function einkToggle() {
@@ -638,9 +737,12 @@ export function showBrowser(openReader: () => void): () => boolean {
 
 	search.addEventListener('input', () => run(showList));
 	run(async () => {
-		await refresh();
-		if (!hasFileAccess() || !(await invoke<string | null>('library'))) await showSettings();
-		else await showList();
+		if (!hasFileAccess() || !(await invoke<string | null>('library'))) {
+			await showSetup();
+		} else {
+			await refresh();
+			await showList();
+		}
 	});
 	return () => !atList && (run(showList), true);
 }
