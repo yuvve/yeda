@@ -90,7 +90,7 @@ pub fn get(account: &str) -> Result<Option<String>> {
     get_as(account, None)
 }
 
-/// Like [`get`], for a secret whose provider or location has an `alias`.
+/// Like [`get`], for a secret whose provider or storage has an `alias`.
 pub fn get_as(account: &str, alias: Option<&str>) -> Result<Option<String>> {
     if let Some(secret) = from_env(account, alias) {
         return Ok(Some(secret));
@@ -125,8 +125,8 @@ pub fn webdav_account(user: &str, url: &str) -> String {
 
 const DROPBOX_PREFIX: &str = "dropbox:";
 
-/// The account of the location `name`: a WebDAV login, or a Dropbox sign-in. A Dropbox sign-in is
-/// only ever sent to Dropbox's fixed servers, so the location's name is enough to find it.
+/// The account of the storage `name`: a WebDAV login, or a Dropbox sign-in. A Dropbox sign-in is
+/// only ever sent to Dropbox's fixed servers, so the storage's name is enough to find it.
 pub fn remote_account(name: &str, remote: &yeda_core::library::Remote) -> String {
     use yeda_core::library::Remote;
     match remote {
@@ -135,8 +135,8 @@ pub fn remote_account(name: &str, remote: &yeda_core::library::Remote) -> String
     }
 }
 
-/// A location name as part of an environment variable's name: letters and digits, `_`, and `-`
-/// as `__`; `None` for a name that would not identify one location.
+/// A storage name as part of an environment variable's name: letters and digits, `_`, and `-`
+/// as `__`; `None` for a name that would not identify one storage.
 fn env_name(name: &str) -> Option<String> {
     let ok = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
     ok.then(|| name.to_ascii_uppercase().replace('-', "__"))

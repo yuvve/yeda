@@ -110,6 +110,6 @@ fn open_access_papers_have_a_pdf() {
         assert!(url.starts_with("https://"), "{key}: {url}");
         let r = lib.get(key).unwrap_or_else(|| panic!("pdfs.tsv names {key}, which is not in the library"));
         let path = format!("{key}/{key}.pdf");
-        assert!(r.pdfs.iter().any(|p| p.location == "papers" && p.path == path), "{key}: no [[pdf]] for {path}");
+        assert!(r.pdfs.iter().any(|p| p.storage == "papers" && p.path == path), "{key}: no [[pdf]] for {path}");
     }
 }

@@ -388,7 +388,7 @@ mod tests {
     fn pdf_field_matches_whether_a_reference_has_a_pdf() {
         let with = Ref {
             key: "a".into(),
-            pdfs: vec![crate::library::Pdf { id: "1".into(), location: "papers".into(), path: "a.pdf".into() }],
+            pdfs: vec![crate::library::Pdf { id: "1".into(), storage: "papers".into(), path: "a.pdf".into() }],
             ..Default::default()
         };
         let without = Ref { key: "b".into(), ..Default::default() };

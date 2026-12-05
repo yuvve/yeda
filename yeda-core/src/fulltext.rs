@@ -16,8 +16,8 @@ pub struct Settings {
     pub proxies: Vec<String>,
     /// Proxies of your own: name → URL with `{url}` for the address to open through it.
     pub proxy: BTreeMap<String, String>,
-    /// The `[locations]` entry fetched PDFs are attached to.
-    pub location: Option<String>,
+    /// The `[storage]` entry fetched PDFs are attached to.
+    pub storage: Option<String>,
     /// Where the bundled browser saves downloads; clients have a default.
     pub downloads: Option<PathBuf>,
     /// DOI prefix → PDF URL template with `{doi}`, tried before the built-in rules.

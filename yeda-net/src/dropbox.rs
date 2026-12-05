@@ -66,7 +66,7 @@ fn token(cloud: &Cloud, secret: &str) -> Result<String> {
     access_token(&TOKENS, TOKEN, &client_id(cloud, APP_KEY)?, secret.trim())
 }
 
-/// `path` inside the location's folder, as Dropbox writes it: `/folder/path`.
+/// `path` inside the storage's folder, as Dropbox writes it: `/folder/path`.
 fn full_path(cloud: &Cloud, path: &str) -> String {
     let segments: Vec<&str> = cloud.folder_segments().into_iter().chain(path.split('/').filter(|s| !s.is_empty())).collect();
     format!("/{}", segments.join("/"))
@@ -158,7 +158,7 @@ pub fn upload(cloud: &Cloud, secret: &str, path: &str, bytes: &[u8]) -> Result<(
     Ok(())
 }
 
-/// Checks the sign-in, and makes the location's folder if it is not there yet.
+/// Checks the sign-in, and makes the storage's folder if it is not there yet.
 pub fn login(cloud: &Cloud, secret: &str) -> Result<()> {
     let token = token(cloud, secret)?;
     rpc(&token, "users/get_current_account", None)?;

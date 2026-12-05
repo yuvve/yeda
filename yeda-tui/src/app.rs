@@ -405,7 +405,7 @@ struct MigrateJob {
 struct FetchJob {
     rx: Receiver<fetch::Msg>,
     step: undo::Step,
-    location: String,
+    storage: String,
     password: Option<String>,
     added: Vec<String>,
     failed: Vec<(String, String)>,
@@ -500,7 +500,7 @@ pub enum Job {
     ExtractAnnotations,
     /// Download one of the selected reference's PDFs from WebDAV with this password, then open it.
     Download(Pdf, String),
-    Attach { file: PathBuf, location: String, password: Option<String> },
+    Attach { file: PathBuf, storage: String, password: Option<String> },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -689,7 +689,7 @@ pub struct App {
     pub setup_menu: Vec<setup::MenuRow>,
     pub setup_menu_sel: usize,
     pub setup_menu_llm: bool,
-    /// The list of existing providers, LLM profiles, storage locations or tables, while it is open or its form is.
+    /// The list of existing providers, LLM profiles, storage or tables, while it is open or its form is.
     pub setup_picker: Option<SetupPicker>,
     /// The `:setup web-search` popup, staged until saved.
     pub web_search: Option<crate::websearch::WebSearchForm>,
@@ -2072,11 +2072,11 @@ impl App {
             Ok((section, setup::Setup::Untested)) => self.save_setup(section, ""),
             Ok((section, s @ setup::Setup::Llm(..))) => self.test_llm_form(section, s),
             Ok((section, setup::Setup::Cloud(name, remote))) => self.submit_cloud(section, name, remote),
-            Ok((_, setup::Setup::Local(name, path))) => match anyhow::Context::context(dirs::config_dir(), "no config folder on this device").and_then(|d| ops::save_device_location(&d.join("yeda/config.toml"), &name, &path)) {
+            Ok((_, setup::Setup::Local(name, path))) => match anyhow::Context::context(dirs::config_dir(), "no config folder on this device").and_then(|d| ops::save_device_storage(&d.join("yeda/config.toml"), &name, &path)) {
                 Ok(()) => {
                     self.close_setup();
                     self.reload();
-                    self.status = format!("saved [locations.{name}] to this device's config.toml");
+                    self.status = format!("saved [storage.{name}] to this device's config.toml");
                 }
                 Err(e) => self.status = format!("{e:#}"),
             },
@@ -2531,7 +2531,7 @@ impl App {
         let entry = match picker.kind {
             setup::Kind::Provider => ConfigEntry::Provider,
             setup::Kind::Llm => ConfigEntry::Llm,
-            setup::Kind::Storage => ConfigEntry::Location,
+            setup::Kind::Storage => ConfigEntry::Storage,
             setup::Kind::Table => ConfigEntry::Table,
             setup::Kind::Proxy => ConfigEntry::Proxy,
             _ => return,
@@ -2547,13 +2547,13 @@ impl App {
         }
     }
 
-    /// Makes the highlighted storage location `[fulltext] location`.
+    /// Makes the highlighted storage `[fulltext] storage`.
     fn make_default(&mut self) {
         let Some(picker) = &self.setup_picker else { return };
         let Some(option) = picker.options.get(picker.sel) else { return };
         let name = option.name.clone();
         let result = self.lib.update_config(|t| {
-            config_section(t, "fulltext")?.insert("location".into(), name.clone().into());
+            config_section(t, "fulltext")?.insert("storage".into(), name.clone().into());
             Ok(())
         });
         self.after_config_change(result);
@@ -2802,7 +2802,7 @@ impl App {
         });
     }
 
-    /// `pending` is the sign-in link shown before, with its verifier; `saved` the secret stored for the location.
+    /// `pending` is the sign-in link shown before, with its verifier; `saved` the secret stored for the storage.
     fn run_cloud(&mut self, section: toml::Table, name: String, remote: library::Remote, typed: Option<String>, pending: Option<(String, String)>, saved: Option<String>) {
         let Some(form) = &mut self.setup else { return };
         let account = yeda_secrets::remote_account(&name, &remote);
@@ -2857,7 +2857,7 @@ impl App {
             setup::Kind::Table => vec!["tables", &name],
             setup::Kind::Proxy => vec!["fulltext"],
             setup::Kind::LlmDefaults => vec!["llm_defaults"],
-            _ => vec!["locations", &name],
+            _ => vec!["storage", &name],
         };
         let omitted_when_empty = form.rewritten();
         let renamed_from = form.origin.as_ref().map(|(old, _)| old.clone()).filter(|old| kind == setup::Kind::Provider && *old != name);
@@ -4290,7 +4290,7 @@ impl App {
             Job::Fetch(batch) => self.add_next(batch),
             Job::ExtractAnnotations => self.extract_annotations(),
             Job::Download(pdf, password) => self.download(&pdf, &password),
-            Job::Attach { file, location, password } => self.finish_attach(&file, &location, password.as_deref()),
+            Job::Attach { file, storage, password } => self.finish_attach(&file, &storage, password.as_deref()),
         }
     }
 
@@ -4429,13 +4429,13 @@ impl App {
         self.confirmed = false;
     }
 
-    /// The alias of the provider or WebDAV location whose secret is `account`.
+    /// The alias of the provider or WebDAV storage whose secret is `account`.
     fn alias_of(&self, account: &str) -> Option<String> {
         let provider = self.lib.providers.iter().find(|(n, p)| yeda_secrets::provider_account(n, p.url()) == account).and_then(|(_, p)| p.alias.clone());
         provider.or_else(|| self.lib.remotes.iter().find(|(n, r)| yeda_secrets::remote_account(n, r) == account).and_then(|(_, r)| r.alias().map(String::from)))
     }
 
-    /// The secret of the location `name`: a WebDAV password, asked for when missing, or a cloud
+    /// The secret of the storage `name`: a WebDAV password, asked for when missing, or a cloud
     /// drive's sign-in, which only `:setup storage` makes.
     fn remote_secret(&mut self, name: &str, retry: Retry) -> Option<String> {
         let remote = self.lib.remotes.get(name)?.clone();
@@ -4662,7 +4662,7 @@ impl App {
     /// Downloads the selected reference's remote PDF into the cache, then opens it.
     fn download(&mut self, pdf: &Pdf, password: &str) {
         let (Some(remote), Ok(path)) = (self.lib.remote_pdf(pdf), self.lib.pdf_path(pdf)) else { return };
-        let account = yeda_secrets::remote_account(remote.location, remote.remote);
+        let account = yeda_secrets::remote_account(remote.storage, remote.remote);
         match ops::sync_pdf(remote.remote, password, &remote.path, &path) {
             Ok(()) => self.launch_reader(&path, pdf),
             Err(e) if yeda_net::remote::is_unauthorized(&e) => {
@@ -4683,7 +4683,7 @@ impl App {
             .iter()
             .flat_map(|&i| &self.lib.refs[i].pdfs)
             .filter_map(|p| Some((self.lib.remote_pdf(p)?, self.lib.pdf_path(p).ok()?)))
-            .map(|(remote, path)| (remote.location.to_string(), remote.remote.clone(), remote.path, path))
+            .map(|(remote, path)| (remote.storage.to_string(), remote.remote.clone(), remote.path, path))
             .collect();
         if pdfs.is_empty() {
             return self.status = "no remote PDFs".into();
@@ -4753,32 +4753,32 @@ impl App {
         }
     }
 
-    /// `:storage migrate <location>`: copies every PDF of the default location there, then makes
+    /// `:storage migrate <storage>`: copies every PDF of the default storage there, then makes
     /// it the default. The originals stay.
     fn storage(&mut self, args: &str, command: &str) {
         let (sub, to) = args.trim().split_once(' ').unwrap_or((args.trim(), ""));
         let to = to.trim();
         if sub != "migrate" || to.is_empty() {
-            return self.status = "usage: :storage migrate <location>".into();
+            return self.status = "usage: :storage migrate <storage>".into();
         }
         if self.migrate_job.is_some() {
             return self.status = "a migration is already running".into();
         }
-        if !self.lib.locations.contains_key(to) && !self.lib.remotes.contains_key(to) {
-            return self.status = format!("no location named '{to}'; :setup storage lists them");
+        if !self.lib.folders.contains_key(to) && !self.lib.remotes.contains_key(to) {
+            return self.status = format!("no storage named '{to}'; :setup storage lists them");
         }
-        let names: Vec<&String> = self.lib.locations.keys().chain(self.lib.remotes.keys()).collect();
-        let from = match (&self.lib.fulltext.location, names.as_slice()) {
+        let names: Vec<&String> = self.lib.folders.keys().chain(self.lib.remotes.keys()).collect();
+        let from = match (&self.lib.fulltext.storage, names.as_slice()) {
             (Some(l), _) => l.clone(),
             (None, [only]) => only.to_string(),
             (None, _) => {
-                return self.status = format!("name the default location in [fulltext] location of yeda.toml ({})", names.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
+                return self.status = format!("name the default storage in [fulltext] storage of yeda.toml ({})", names.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
             }
         };
         if from == to {
-            return self.status = format!("{to} is the default location already");
+            return self.status = format!("{to} is the default storage already");
         }
-        let refs = self.lib.refs.iter().filter(|r| r.pdfs.iter().any(|p| p.location == from)).count();
+        let refs = self.lib.refs.iter().filter(|r| r.pdfs.iter().any(|p| p.storage == from)).count();
         if refs == 0 {
             return self.status = format!("no PDFs in {from}");
         }
@@ -4828,7 +4828,7 @@ impl App {
         };
         let effects: Vec<Effect> = refs.iter().filter_map(|r| self.lib.save(r).ok()).collect();
         let config = self.lib.update_config(|t| {
-            config_section(t, "fulltext")?.insert("location".into(), job.to.clone().into());
+            config_section(t, "fulltext")?.insert("storage".into(), job.to.clone().into());
             Ok(())
         });
         let effects = match config {
@@ -4845,25 +4845,25 @@ impl App {
         }
     }
 
-    /// `:attach <file.pdf> [location]`; `command` is the whole line, run again once a password is entered.
+    /// `:attach <file.pdf> [storage]`; `command` is the whole line, run again once a password is entered.
     fn attach(&mut self, args: &str, command: &str) {
         let args = args.trim();
-        let (file, location) = match args.rsplit_once(' ') {
-            Some((f, l)) if self.lib.locations.contains_key(l) || self.lib.remotes.contains_key(l) => (f.trim(), Some(l)),
+        let (file, storage) = match args.rsplit_once(' ') {
+            Some((f, l)) if self.lib.folders.contains_key(l) || self.lib.remotes.contains_key(l) => (f.trim(), Some(l)),
             _ => (args, None),
         };
         let file = unquote(file);
         if file.is_empty() || self.selected().is_none() {
-            self.status = "usage: :attach <file.pdf> [location], with a reference selected".into();
+            self.status = "usage: :attach <file.pdf> [storage], with a reference selected".into();
             return;
         }
-        let names: Vec<&String> = self.lib.locations.keys().chain(self.lib.remotes.keys()).collect();
-        let location = match (location, names.as_slice()) {
+        let names: Vec<&String> = self.lib.folders.keys().chain(self.lib.remotes.keys()).collect();
+        let storage = match (storage, names.as_slice()) {
             (Some(l), _) => l.to_string(),
             (None, [only]) => only.to_string(),
             (None, _) => {
                 let names: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
-                self.status = format!("name a location: {}", names.join(", "));
+                self.status = format!("name a storage: {}", names.join(", "));
                 return;
             }
         };
@@ -4871,8 +4871,8 @@ impl App {
             (Some(rest), Some(home)) => home.join(rest),
             _ => PathBuf::from(file),
         };
-        let password = if self.lib.remotes.contains_key(&location) {
-            match self.remote_secret(&location, Retry::Command(command.into())) {
+        let password = if self.lib.remotes.contains_key(&storage) {
+            match self.remote_secret(&storage, Retry::Command(command.into())) {
                 Some(p) => Some(p),
                 None => return,
             }
@@ -4880,7 +4880,7 @@ impl App {
             None
         };
         self.status = format!("attaching {}…", file.display());
-        self.job = Some(Job::Attach { file, location, password });
+        self.job = Some(Job::Attach { file, storage, password });
     }
 
     fn detach(&mut self, command: &str) {
@@ -4891,27 +4891,27 @@ impl App {
         r.pdfs.retain(|p| p.id != pdf.id);
         let effects = self.lib.save(&r).map(|e| vec![e, Effect::remove(library::pdf_annotations_dir(&r.key, &pdf))]);
         if self.apply(effects) {
-            self.status = format!("detached {}:{}", pdf.location, pdf.path);
+            self.status = format!("detached {}:{}", pdf.storage, pdf.path);
             self.reload();
         }
     }
 
-    fn attach_file(&self, i: usize, file: &std::path::Path, location: &str, password: Option<&str>) -> anyhow::Result<Ref> {
-        ops::attach_file(&self.lib, &self.lib.refs[i], file, location, password)
+    fn attach_file(&self, i: usize, file: &std::path::Path, storage: &str, password: Option<&str>) -> anyhow::Result<Ref> {
+        ops::attach_file(&self.lib, &self.lib.refs[i], file, storage, password)
     }
 
-    fn finish_attach(&mut self, file: &std::path::Path, location: &str, password: Option<&str>) {
+    fn finish_attach(&mut self, file: &std::path::Path, storage: &str, password: Option<&str>) {
         let Some(&i) = self.visible.get(self.sel) else { return };
-        match self.attach_file(i, file, location, password) {
+        match self.attach_file(i, file, storage, password) {
             Ok(r) => {
-                let path = r.pdfs.last().map(|p| format!("{}:{}", p.location, p.path)).unwrap_or_default();
+                let path = r.pdfs.last().map(|p| format!("{}:{}", p.storage, p.path)).unwrap_or_default();
                 if self.apply(self.lib.save(&r).map(|e| vec![e])) {
                     self.status = format!("attached {path}");
                     self.reload();
                 }
             }
             Err(e) if yeda_net::remote::is_unauthorized(&e) => {
-                let account = self.lib.remotes.get(location).map(|r| yeda_secrets::remote_account(location, r));
+                let account = self.lib.remotes.get(storage).map(|r| yeda_secrets::remote_account(storage, r));
                 let hint = account.as_deref().map_or_else(String::new, |a| Self::rejected_hint(a, self.alias_of(a).as_deref(), ":attach"));
                 if let Some(account) = account {
                     self.reject(&account);
@@ -5328,8 +5328,8 @@ impl App {
             return self.launch_reader(&path, &pdf);
         }
         let Some(remote) = self.lib.remote_pdf(&pdf) else { return self.status = format!("missing: {}", path.display()) };
-        let (location, file) = (remote.location.to_string(), remote.path.clone());
-        if let Some(password) = self.remote_secret(&location, Retry::OpenPdf) {
+        let (storage, file) = (remote.storage.to_string(), remote.path.clone());
+        if let Some(password) = self.remote_secret(&storage, Retry::OpenPdf) {
             self.status = format!("downloading {file}…");
             self.job = Some(Job::Download(pdf.clone(), password));
         }
@@ -5675,28 +5675,28 @@ impl App {
 }
 
 impl App {
-    /// `args` names the location, else `[fulltext] location`, else the only one there is.
+    /// `args` names the storage, else `[fulltext] storage`, else the only one there is.
     fn fetch_command(&mut self, args: &str, command: &str) {
         if self.fetch_job.is_some() {
             self.status = "a fetch is already running".into();
             return;
         }
-        let names: Vec<String> = self.lib.locations.keys().chain(self.lib.remotes.keys()).cloned().collect();
-        let location = match (args, &self.lib.fulltext.location, names.as_slice()) {
+        let names: Vec<String> = self.lib.folders.keys().chain(self.lib.remotes.keys()).cloned().collect();
+        let storage = match (args, &self.lib.fulltext.storage, names.as_slice()) {
             ("", Some(l), _) => l.clone(),
             ("", None, [only]) => only.clone(),
             ("", None, _) => {
-                self.status = format!("name a location (:fetch <location>, or [fulltext] location in yeda.toml): {}", names.join(", "));
+                self.status = format!("name a storage (:fetch <storage>, or [fulltext] storage in yeda.toml): {}", names.join(", "));
                 return;
             }
             (l, _, _) => l.to_string(),
         };
-        if !names.contains(&location) {
-            self.status = format!("no location named '{location}' (locations: {})", names.join(", "));
+        if !names.contains(&storage) {
+            self.status = format!("no storage named '{storage}' (storage: {})", names.join(", "));
             return;
         }
-        let password = if self.lib.remotes.contains_key(&location) {
-            match self.remote_secret(&location, Retry::Command(command.into())) {
+        let password = if self.lib.remotes.contains_key(&storage) {
+            match self.remote_secret(&storage, Retry::Command(command.into())) {
                 Some(p) => Some(p),
                 None => return,
             }
@@ -5714,7 +5714,7 @@ impl App {
             return;
         }
         self.status = "fetch: starting…".into();
-        self.fetch_job = Some(FetchJob { rx: fetch::spawn(request), step: self.step.clone(), location, password, added: vec![], failed: vec![] });
+        self.fetch_job = Some(FetchJob { rx: fetch::spawn(request), step: self.step.clone(), storage, password, added: vec![], failed: vec![] });
     }
 
     /// Attaches fetched PDFs as they arrive; called from the event loop.
@@ -5743,7 +5743,7 @@ impl App {
         if verify {
             ops::check_download(&self.lib.refs[i], file)?;
         }
-        let r = self.attach_file(i, file, &job.location, job.password.as_deref())?;
+        let r = self.attach_file(i, file, &job.storage, job.password.as_deref())?;
         self.write(&job.step, [self.lib.save(&r)?])?;
         self.lib.refs[i] = r;
         // Only once it is stored, so a failed upload leaves the download to retry with.
@@ -5754,7 +5754,7 @@ impl App {
     fn finish_fetch(&mut self, job: FetchJob) {
         let mut parts = Vec::new();
         if !job.added.is_empty() {
-            parts.push(format!("attached {} PDF{} to {}", job.added.len(), if job.added.len() == 1 { "" } else { "s" }, job.location));
+            parts.push(format!("attached {} PDF{} to {}", job.added.len(), if job.added.len() == 1 { "" } else { "s" }, job.storage));
         }
         if !job.failed.is_empty() {
             parts.push(self.report_failures(&job.failed));
@@ -6215,7 +6215,7 @@ pub(crate) mod tests {
         let dir = std::env::temp_dir().join(format!("yeda-critic-{}", uuid::Uuid::new_v4()));
         let reference = dir.join(yeda_core::library::ref_path("a"));
         fs::create_dir_all(reference.parent().unwrap()).unwrap();
-        fs::write(&reference, "title = \"A\"\n[[pdf]]\nid = \"1\"\nlocation = \"local\"\npath = \"a/a.pdf\"\n").unwrap();
+        fs::write(&reference, "title = \"A\"\n[[pdf]]\nid = \"1\"\nstorage = \"local\"\npath = \"a/a.pdf\"\n").unwrap();
         let lib = yeda_fs::load_library(&dir, None, None).unwrap();
         let pdf = lib.refs[0].pdfs[0].clone();
         let mut app = App::new(dir.clone(), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
@@ -6324,7 +6324,7 @@ pub(crate) mod tests {
         app.plan = Some(yeda_core::assist::Plan {
             steps: vec![
                 yeda_core::assist::Step { action: yeda_core::assist::Action::Add { ids: vec!["10.1/x".into()], to: Some("PhD".into()) }, reason: String::new() },
-                yeda_core::assist::Step { action: yeda_core::assist::Action::Fetch { location: None }, reason: String::new() },
+                yeda_core::assist::Step { action: yeda_core::assist::Action::Fetch { storage: None }, reason: String::new() },
             ],
             reply: String::new(),
         });
@@ -6414,7 +6414,7 @@ pub(crate) mod tests {
         send(&mut app, r#"{"steps": [], "reply": "No command filters the list."}"#);
         send(&mut app, "not a\nplan");
         app.assist_request = "add 10.1/x to PhD and fetch it".into();
-        send(&mut app, r#"{"steps": [{"action": {"command": "add", "ids": ["10.1/x"], "to": "PhD"}, "reason": "files it"}, {"action": {"command": "fetch", "location": null}, "reason": "gets the PDF"}], "reply": ""}"#);
+        send(&mut app, r#"{"steps": [{"action": {"command": "add", "ids": ["10.1/x"], "to": "PhD"}, "reason": "files it"}, {"action": {"command": "fetch", "storage": null}, "reason": "gets the PDF"}], "reply": ""}"#);
         app.plan_key(ratatui::crossterm::event::KeyEvent::from(KeyCode::Enter));
         app.poll_plan();
         app.job = None;
@@ -6643,8 +6643,8 @@ model = "m"
 provider = "p"
 model = "n"
 [fulltext]
-location = "local"
-[locations.local]
+storage = "local"
+[storage.local]
 kind = "local"
 path = "papers"
 "#;
@@ -6682,11 +6682,11 @@ auth = "none"
 provider = "p"
 model = "m"
 [fulltext]
-location = "unused"
-[locations.used]
+storage = "unused"
+[storage.used]
 kind = "local"
 path = "used"
-[locations.unused]
+[storage.unused]
 kind = "local"
 path = "unused"
 [tables.t]
@@ -6696,7 +6696,7 @@ columns = ["group"]
         let row = dir.join(ai_path("paper"));
         for (path, text) in [
             (&config, original),
-            (&reference, "title = \"Paper\"\n[[pdf]]\nid = \"main\"\nlocation = \"used\"\npath = \"paper.pdf\"\n"),
+            (&reference, "title = \"Paper\"\n[[pdf]]\nid = \"main\"\nstorage = \"used\"\npath = \"paper.pdf\"\n"),
             (&row, "[t]\ngroup = \"keep me\"\n"),
         ] {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -6734,8 +6734,8 @@ columns = ["group"]
         app.setup_picker.as_mut().unwrap().sel = 0;
         ask_delete(&mut app);
         app.on_key(confirm);
-        assert!(app.lib.fulltext.location.is_none() && !app.lib.locations.contains_key("unused"));
-        assert!(app.lib.locations.contains_key("used"));
+        assert!(app.lib.fulltext.storage.is_none() && !app.lib.folders.contains_key("unused"));
+        assert!(app.lib.folders.contains_key("used"));
 
         app.submit(Prompt::Command, "setup llm profiles");
         ask_delete(&mut app);
