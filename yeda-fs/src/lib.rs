@@ -9,6 +9,10 @@ use yeda_core::library::{self, Library};
 
 pub mod discover;
 
+pub fn is_library(dir: &Path) -> bool {
+    dir.join(library::CONFIG).exists() || dir.join(library::REFS).is_dir()
+}
+
 /// The file's contents, or `None` if it doesn't exist.
 pub fn read_optional(path: &Path) -> Result<Option<String>> {
     match fs::read_to_string(path) {
