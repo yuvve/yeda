@@ -229,7 +229,7 @@ fn library_dir(arg: Option<&Path>) -> Result<PathBuf> {
         return Ok(a.to_path_buf());
     }
     let here = PathBuf::from(".");
-    if here.join("yeda.toml").exists() || here.join("refs").is_dir() {
+    if yeda_fs::is_library(&here) {
         return Ok(here);
     }
     #[derive(serde::Deserialize)]
