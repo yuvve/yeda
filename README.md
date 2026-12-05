@@ -78,7 +78,7 @@ Install the APK from the [latest release](https://github.com/yuvve/yeda/releases
 
 ### Getting started
 
-On first start, pick the library folder and allow all-files access. Get the library onto the device by syncing its folder with Syncthing or cloning its git repository from Settings. If the app can't find a folder for PDF storage, it asks you to pick one when you open a PDF.
+Create a library on a computer with `yeda init`. On the phone, grant file access, then pick the library synced by Syncthing or clone it with git. The setup wizard lists the library's PDF storage so you can connect it before opening a paper.
 
 ### Features
 
@@ -87,7 +87,7 @@ On first start, pick the library folder and allow all-files access. Get the libr
 - **Reader:** the same as on the desktop, with Zotero-compatible annotations, column mode and a pen mode (the pen draws, a finger pans, a palm is ignored). An e-ink mode (Settings → Display → E-ink screen) shows one page at a time, turned by swiping, with black ink.
 - **Open with:** PDFs from outside the library open with their annotations in a `<file>.annotations/` folder.
 - **Sync:** commits, merges `origin` and pushes over HTTPS. Conflicting annotation files are merged annotation by annotation; any other conflict stops the sync.
-- **PDFs:** from local folders, WebDAV or Dropbox. Passwords and tokens are kept in the Android Keystore. Add WebDAV or Dropbox under Settings → PDF storage.
+- **PDFs:** connect or add a phone folder, WebDAV or Dropbox under Settings → PDF storage. Passwords and tokens are kept in the Android Keystore.
 
 The app icon is from Flaticon: [Knowledge graph icons created by Jagat Icon - Flaticon](https://www.flaticon.com/free-icons/knowledge-graph).
 <!-- /yeda-android -->
