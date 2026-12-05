@@ -12,7 +12,7 @@ scripts/test-library.sh                # ${TMPDIR:-/tmp}/yeda-test-library
 scripts/test-library.sh path/to/copy
 ```
 
-The copy gets a device config that points the `papers` location at the fetched PDFs, and the
+The copy gets a device config that points `storage.papers` at the fetched PDFs, and the
 script prints the command that opens it. It refuses to write into a folder that is not empty.
 
 `cargo test -p yeda-fs --test library` loads this library and fails if a reference, note, table

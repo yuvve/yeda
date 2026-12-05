@@ -22,7 +22,7 @@ fn err(e: anyhow::Error) -> String {
 }
 
 /// The device config, in the app's data folder (`settings.toml`): the library folder, and
-/// `[locations]` for folders that live elsewhere on this device. Secrets go in the Keystore, never here.
+/// `[storage]` for folders that live elsewhere on this device. Secrets go in the Keystore, never here.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
@@ -141,10 +141,10 @@ fn set_library(app: AppHandle, state: State<Shared>, path: PathBuf) -> Res<()> {
 }
 
 #[tauri::command]
-fn set_location(app: AppHandle, state: State<Shared>, name: String, path: PathBuf) -> Res<()> {
+fn set_storage(app: AppHandle, state: State<Shared>, name: String, path: PathBuf) -> Res<()> {
     let path = path.to_string_lossy().into_owned();
     let mut edit = Ok(());
-    update_settings(&app, |s| edit = config_section(&mut s.machine, "locations").map(|l| drop(l.insert(name, library::local_location(&path)))))
+    update_settings(&app, |s| edit = config_section(&mut s.machine, "storage").map(|l| drop(l.insert(name, library::local_storage(&path)))))
         .map_err(err)?;
     edit.map_err(err)?;
     state.change(&app, |_| Ok(()))
@@ -187,8 +187,8 @@ struct Overview {
     filter_fields: &'static [(&'static str, &'static str)],
     /// `(field, label)` for sorting.
     sort_fields: Vec<(SortField, &'static str)>,
-    /// Every location a PDF can be attached to, local and WebDAV.
-    locations: Vec<String>,
+    /// Names of storage entries a PDF can be attached to.
+    storage: Vec<String>,
     /// The library's git remote, if it is in a git repository.
     git: Option<String>,
 }
@@ -217,7 +217,7 @@ fn refresh(app: AppHandle, state: State<Shared>) -> Res<Overview> {
             statuses: &library::STATUSES,
             filter_fields: &FILTER_FIELDS,
             sort_fields: SortField::ALL.iter().map(|f| (*f, f.name())).collect(),
-            locations: b.lib.locations.keys().chain(b.lib.remotes.keys()).cloned().collect(),
+            storage: b.lib.folders.keys().chain(b.lib.remotes.keys()).cloned().collect(),
             git: b.dir().ok().and_then(git::remote_url),
         })
     })
@@ -442,11 +442,11 @@ fn extract_annotations(app: AppHandle, state: State<Shared>, key: String, pdf: S
 #[serde(tag = "status", rename_all = "camelCase")]
 enum OpenRef {
     Opened,
-    MissingLocation { location: String },
+    MissingStorage { storage: String },
     /// The password for `account` isn't in the Keystore, or the server rejected it.
     NeedsPassword { account: String, label: String, rejected: bool },
-    /// A cloud drive location has no sign-in, or the provider revoked it; only Settings signs in.
-    NeedsSignIn { location: String, label: String },
+    /// The Dropbox sign-in is missing or revoked; only Settings signs in.
+    NeedsSignIn { storage: String, label: String },
     Synced { message: String },
 }
 
@@ -480,18 +480,18 @@ async fn git_sync(app: AppHandle, state: State<'_, Shared>) -> Res<OpenRef> {
     Ok(out)
 }
 
-/// Saves `[locations.<name>]` to yeda.toml.
-fn save_location(app: &AppHandle, state: &Shared, name: String, remote: &library::Remote) -> Res<()> {
+/// Saves `[storage.<name>]` to yeda.toml.
+fn save_storage(app: &AppHandle, state: &Shared, name: String, remote: &library::Remote) -> Res<()> {
     state.change(app, |b| {
         let effect = b.lib.update_config(|t| {
-            config_section(t, "locations")?.insert(name, toml::Value::try_from(remote)?);
+            config_section(t, "storage")?.insert(name, toml::Value::try_from(remote)?);
             Ok(())
         })?;
         b.apply(vec![effect])
     })
 }
 
-/// Tests a WebDAV login, then keeps the password in the Keystore and `[locations.<name>]` in yeda.toml.
+/// Tests a WebDAV login, then keeps the password in the Keystore and `[storage.<name>]` in yeda.toml.
 #[tauri::command]
 async fn setup_webdav(app: AppHandle, state: State<'_, Shared>, name: String, url: String, user: String, password: String) -> Res<()> {
     let (name, url, user) = (name.trim().to_string(), url.trim().to_string(), user.trim().to_string());
@@ -503,25 +503,25 @@ async fn setup_webdav(app: AppHandle, state: State<'_, Shared>, name: String, ur
     let (login, pw) = (remote.clone(), password.clone());
     tauri::async_runtime::spawn_blocking(move || yeda_net::remote::login(&login, &pw)).await.map_err(|e| e.to_string())?.map_err(err)?;
     yeda_secrets::set(&yeda_secrets::remote_account(&name, &remote), &password).map_err(err)?;
-    save_location(&app, &state, name, &remote)
+    save_storage(&app, &state, name, &remote)
 }
 
 fn dropbox_of(folder: String) -> library::Cloud {
     library::Cloud { folder: folder.trim().trim_matches('/').to_string(), client_id: None }
 }
 
-/// Checks a Dropbox sign-in, then keeps the refresh token in the Keystore and `[locations.<name>]` in yeda.toml.
+/// Checks a Dropbox sign-in, then keeps the refresh token in the Keystore and `[storage.<name>]` in yeda.toml.
 #[tauri::command]
 async fn setup_dropbox(app: AppHandle, state: State<'_, Shared>, name: String, folder: String, token: String) -> Res<()> {
     let name = name.trim().to_string();
     if name.is_empty() {
-        return Err("give the location a name".into());
+        return Err("give the storage a name".into());
     }
     let remote = library::Remote::Dropbox(dropbox_of(folder));
     let (login, secret) = (remote.clone(), token.clone());
     tauri::async_runtime::spawn_blocking(move || yeda_net::remote::login(&login, &secret)).await.map_err(|e| e.to_string())?.map_err(err)?;
     yeda_secrets::set(&yeda_secrets::remote_account(&name, &remote), &token).map_err(err)?;
-    save_location(&app, &state, name, &remote)
+    save_storage(&app, &state, name, &remote)
 }
 
 
@@ -553,13 +553,13 @@ async fn git_clone(app: AppHandle, state: State<'_, Shared>, url: String, path: 
     Ok(out)
 }
 
-/// The secret for location `name` from the Keystore, else what `open_ref` and `attach_pdf` answer.
+/// The secret for storage `name` from the Keystore, else what `open_ref` and `attach_pdf` answer.
 fn remote_secret(name: &str, remote: &library::Remote, rejected: bool) -> Result<String, OpenRef> {
     let account = yeda_secrets::remote_account(name, remote);
     match yeda_secrets::get_as(&account, remote.alias()) {
         Ok(Some(p)) if !rejected => Ok(p),
         _ if matches!(remote, library::Remote::Webdav(_)) => Err(OpenRef::NeedsPassword { account, label: remote.label(), rejected }),
-        _ => Err(OpenRef::NeedsSignIn { location: name.to_string(), label: remote.label() }),
+        _ => Err(OpenRef::NeedsSignIn { storage: name.to_string(), label: remote.label() }),
     }
 }
 
@@ -590,10 +590,10 @@ async fn transfer(
 /// `<library>/annotations/<key>/<pdf>`; a PDF on WebDAV is downloaded into the cache first.
 #[tauri::command]
 async fn open_ref(app: AppHandle, state: State<'_, Shared>, current: State<'_, Current>, key: String, pdf: String) -> Res<OpenRef> {
-    let (path, remote, location, annotations) = state.with(&app, |b| {
+    let (path, remote, storage, annotations) = state.with(&app, |b| {
         let p = b.get_pdf(&key, &pdf)?;
-        let remote = b.lib.remote_pdf(p).map(|rp| (rp.location.to_string(), rp.remote.clone(), rp.path));
-        Ok((b.lib.pdf_path(p).ok(), remote, p.location.clone(), b.path(&library::pdf_annotations_dir(&key, p))?))
+        let remote = b.lib.remote_pdf(p).map(|rp| (rp.storage.to_string(), rp.remote.clone(), rp.path));
+        Ok((b.lib.pdf_path(p).ok(), remote, p.storage.clone(), b.path(&library::pdf_annotations_dir(&key, p))?))
     })?;
     if let (Some(path), Some((name, remote, remote_path))) = (&path, remote) {
         let cached = path.clone();
@@ -614,7 +614,7 @@ async fn open_ref(app: AppHandle, state: State<'_, Shared>, current: State<'_, C
             current.open(Doc { pdf, annotations, page: None });
             Ok(OpenRef::Opened)
         }
-        _ => Ok(OpenRef::MissingLocation { location }),
+        _ => Ok(OpenRef::MissingStorage { storage }),
     }
 }
 
@@ -629,14 +629,14 @@ fn detach_pdf(app: AppHandle, state: State<Shared>, key: String, pdf: String) ->
     })
 }
 
-/// Adds the PDF at `path` to reference `key`, copying it to `location` or uploading it there.
+/// Adds the PDF at `path` to reference `key`, copying it to `storage` or uploading it there.
 #[tauri::command]
-async fn attach_pdf(app: AppHandle, state: State<'_, Shared>, key: String, path: PathBuf, location: String) -> Res<OpenRef> {
+async fn attach_pdf(app: AppHandle, state: State<'_, Shared>, key: String, path: PathBuf, storage: String) -> Res<OpenRef> {
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let (r, dest, remote) = state.with(&app, |b| {
         let mut r = b.get(&key)?.clone();
-        let pdf = b.lib.attach(&r, &location, &path.to_string_lossy())?;
-        let remote = b.lib.remote_pdf(&pdf).map(|rp| (rp.location.to_string(), rp.remote.clone(), rp.path));
+        let pdf = b.lib.attach(&r, &storage, &path.to_string_lossy())?;
+        let remote = b.lib.remote_pdf(&pdf).map(|rp| (rp.storage.to_string(), rp.remote.clone(), rp.path));
         let dest = b.lib.pdf_path(&pdf)?;
         r.pdfs.push(pdf);
         Ok((r, dest, remote))
@@ -667,7 +667,7 @@ fn browser_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'sta
     tauri::generate_handler![
         library,
         set_library,
-        set_location,
+        set_storage,
         setup_webdav,
         setup_dropbox,
         refresh,

@@ -21,14 +21,14 @@ The wizard initializes git, pushes to **Git remote** if set, and writes `.stigno
   annotations/<citekey>/<pdf>/img/<id>.png      # image and ink annotations
 ```
 
-PDFs are kept outside the library folder, in *locations*: a local folder, a WebDAV folder or Dropbox, each holding `<citekey>/<file>`. Remote PDFs are cached locally. `:setup storage` adds a location; `:help` has the steps for using your own Dropbox app. A reference can have several PDFs, each a `[[pdf]]` entry whose `id` names its annotations folder.
+PDF storage is outside the library folder: a local folder, a WebDAV folder or Dropbox, each holding `<citekey>/<file>`. Remote PDFs are cached locally. Add storage with `:setup storage`. A reference can have several `[[pdf]]` entries: `storage` names where the PDF is kept, and `id` names its annotations folder.
 
 ### Shared settings
 
-`yeda.toml` holds what every device shares, such as the locations and saved searches:
+`yeda.toml` holds shared settings such as PDF storage and saved searches:
 
 ```toml
-[locations]
+[storage]
 pdfs = { kind = "local", path = "~/yeda-pdfs" }
 dav = { kind = "webdav", url = "https://dav.example.com/yeda/", user = "me" }
 box = { kind = "dropbox", folder = "pdfs" }
@@ -37,9 +37,11 @@ box = { kind = "dropbox", folder = "pdfs" }
 "To read" = { query = 'status:"^To Read$"', sort = "year", descending = true }
 ```
 
-Each device also has its own config, whose `[locations]` may give a location a different folder on that device: `~/.config/yeda/config.toml` on the desktop, the app's settings on Android.
+Each device can set its own folders under `[storage]`, in `~/.config/yeda/config.toml` on the desktop or `settings.toml` on Android.
 
 ## Fetching PDFs
+
+Set `[fulltext] storage = "pdfs"` in `yeda.toml` to choose where fetched PDFs are saved.
 
 `[fulltext.patterns]` in `yeda.toml` maps DOI prefixes to PDF URLs containing `{doi}`. These are tried before the built-in publisher URLs.
 
@@ -80,7 +82,7 @@ sync = "none"
 
 In `:setup llm defaults`, `default` serves every feature. `discover`, `summarize`, `critic`, `do` and `sync` override it. With `sync` unset, `:sync` uses `default`. The selected provider receives the staged library diff and writes the commit message. With `sync = "none"`, no sync or global default, or a failed summary, the message uses `yeda sync` and file counts. The `yeda sync` CLI never sends the diff to an LLM.
 
-A plan can only use `:add`, `:fetch`, `:summarize`, `:discover`, `:search`, `:cache`, `:extract`, `:cite`, `:table`, `:graph`, `:export`, `:save`, `:tag` and `:sync`. The request, the names of collections, tags, tables and locations, and the titles of the marked (else selected) references go to the LLM server.
+A plan can only use `:add`, `:fetch`, `:summarize`, `:discover`, `:search`, `:cache`, `:extract`, `:cite`, `:table`, `:graph`, `:export`, `:save`, `:tag` and `:sync`. The request, the names of collections, tags, tables and PDF storage, and the titles of the marked (else selected) references go to the LLM server.
 
 Search providers for `:discover` are set with `:setup web-search`.
 
@@ -90,6 +92,6 @@ Passwords and API keys live in the system secret store (`:secrets`), each tied t
 
 ## Trust
 
-`yeda.toml` is trusted like code: whoever can write to the library's git remote or Syncthing folder decides which servers get LLM requests, which proxies the fetch window uses and which WebDAV servers hold the PDFs. A Dropbox location can only point at Dropbox. They cannot get a secret: each is stored with its server's address, so a changed address finds none and yeda asks, naming the server.
+`yeda.toml` is trusted like code: whoever can write to the library's git remote or Syncthing folder decides which servers get LLM requests, which proxies the fetch window uses and which WebDAV servers hold the PDFs. Dropbox storage can only point at Dropbox. They cannot get a secret: each is stored with its server's address, so a changed address finds none and yeda asks, naming the server.
 
 PDF downloads go only over `https://` to public hosts (no `localhost`, `.local`, private or link-local addresses), through at most 5 redirects, and stop at 100 MB.
