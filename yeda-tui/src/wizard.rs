@@ -221,8 +221,7 @@ impl Form {
             return Err(format!("{} has no zotero.sqlite", zotero.display()));
         }
         let library = expand(self.get(F::Library));
-        let is_library = library.join("yeda.toml").exists() || library.join("refs").is_dir();
-        if library.as_os_str().is_empty() || (!is_library && std::fs::read_dir(&library).is_ok_and(|mut d| d.next().is_some())) {
+        if library.as_os_str().is_empty() || (!yeda_fs::is_library(&library) && std::fs::read_dir(&library).is_ok_and(|mut d| d.next().is_some())) {
             return Err(format!("{} isn't empty and isn't a yeda library", library.display()));
         }
         let dest = self.dests()[self.dest].0;
