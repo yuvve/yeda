@@ -162,7 +162,7 @@ pub const MODAL_KEYS_NON_VIM: &[(&str, &str)] = &[
     ("F2 (:setup web-search)", "set a key or URL"),
     ("Alt-D (:setup storage)", "make it the default"),
     ("F5 (:discover form)", "search without cached results"),
-    ("Ctrl-F, F3 / Shift-F3 (help)", "search, next / previous match"),
+    ("Ctrl-F, F3 / F4 (help)", "search, next / previous match"),
     ("Enter (questions)", "confirm; any other key cancels"),
 ];
 

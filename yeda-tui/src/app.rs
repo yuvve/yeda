@@ -3125,7 +3125,8 @@ impl App {
             KeyCode::Char('n') if vim => self.help_jump(true, hit),
             KeyCode::Char('N') if vim => self.help_jump(false, hit),
             KeyCode::F(3) if !vim && k.modifiers.is_empty() => self.help_jump(true, hit),
-            KeyCode::F(3) if !vim && k.modifiers == KeyModifiers::SHIFT => self.help_jump(false, hit),
+            // Xterm-style Shift-F3 is indistinguishable from a cursor position report.
+            KeyCode::F(4) if !vim && k.modifiers.is_empty() => self.help_jump(false, hit),
             code if code == KeyCode::PageDown || (ctrl && code == KeyCode::Char('d')) => self.help_scroll = self.help_scroll.saturating_add(half),
             code if code == KeyCode::PageUp || (ctrl && code == KeyCode::Char('u')) => self.help_scroll = self.help_scroll.saturating_sub(half),
             code if code == KeyCode::Down || (vim && code == KeyCode::Char('j')) => self.help_scroll = self.help_scroll.saturating_add(1),
@@ -5902,6 +5903,28 @@ pub(crate) mod tests {
     fn plain_app() -> super::App {
         let lib = yeda_core::library::Library::parse(None, None, [("a".to_string(), "title = \"A\"\n".to_string())], None).unwrap();
         super::App::new(std::path::PathBuf::from("/tmp"), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap())
+    }
+
+    #[test]
+    fn non_vim_help_f3_and_f4_cycle_search_matches() {
+        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
+
+        let mut app = plain_app();
+        app.keymap = super::Keymap::load(Some("key_scheme = \"non-vim\"")).unwrap();
+        app.on_key(KeyCode::F(1).into());
+        app.help_lines = ["match one", "unrelated", "match two", "match three"].map(String::from).to_vec();
+        app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        for ch in "match".chars() {
+            app.on_key(KeyCode::Char(ch).into());
+        }
+        app.on_key(KeyCode::Enter.into());
+        assert_eq!(app.help_hit, Some(0));
+        app.on_key(KeyCode::F(4).into());
+        assert_eq!(app.help_hit, Some(3));
+        app.on_key(KeyCode::F(4).into());
+        assert_eq!(app.help_hit, Some(2));
+        app.on_key(KeyCode::F(3).into());
+        assert_eq!(app.help_hit, Some(3));
     }
 
     #[test]

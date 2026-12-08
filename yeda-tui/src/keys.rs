@@ -35,7 +35,7 @@ static VIM_LABELS: Labels = Labels {
 
 static NON_VIM_LABELS: Labels = Labels {
     yes: "Enter", yes_no: "Enter/Esc", delete: "Delete", filter: "Ctrl-F", close: "Esc", mark: "Space",
-    open: "Ctrl-O", edit: "F2", default: "Alt-D", fresh: "F5", next_prev: "F3/Shift-F3",
+    open: "Ctrl-O", edit: "F2", default: "Alt-D", fresh: "F5", next_prev: "F3/F4",
     scroll: "Up/Down", half: "PageDown/PageUp",
 };
 
