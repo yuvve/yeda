@@ -100,9 +100,11 @@ enum Shell {
 /// `yeda init`: asks in a form, creates or imports the library, makes it a git repository, then opens it to set up an LLM.
 fn init() -> Result<()> {
     let config = ensure_config()?;
+    let text = config.as_deref().map(yeda_fs::read_optional).transpose()?.flatten();
+    let scheme = keys::scheme(text.as_deref())?;
     let mut term = ratatui::init();
     execute!(std::io::stdout(), event::EnableBracketedPaste)?;
-    let answers = wizard::run(&mut term, "~/yeda");
+    let answers = wizard::run(&mut term, "~/yeda", scheme);
     let _ = execute!(std::io::stdout(), event::DisableBracketedPaste);
     ratatui::restore();
     let Some(a) = answers? else { return Ok(()) };
@@ -154,8 +156,14 @@ fn init() -> Result<()> {
         }
     }
     git_init(dir, a.git_remote.as_deref());
+    set_device_value(config.as_deref(), "key_scheme", a.keys.name())?;
     if a.make_default {
-        set_default_library(config.as_deref(), dir)?;
+        let home = dirs::home_dir();
+        let shown = match home.as_deref().and_then(|h| dir.strip_prefix(h).ok()) {
+            Some(rest) => format!("~/{}", rest.display()),
+            None => dir.display().to_string(),
+        };
+        set_device_value(config.as_deref(), "library", &shown)?;
     } else {
         println!("open it later with: yeda {}", dir.display());
     }
@@ -176,7 +184,7 @@ fn git_init(dir: &Path, remote: Option<&str>) {
 
 /// `~/.config/yeda/config.toml`, written from the template when it doesn't exist.
 fn ensure_config() -> Result<Option<PathBuf>> {
-    let config = dirs::config_dir().map(|d| d.join("yeda/config.toml"));
+    let config = device_config_path();
     if let Some(path) = config.as_deref().filter(|p| !p.exists()) {
         fs::create_dir_all(path.parent().unwrap())?;
         yeda_fs::write_atomic(path, CONFIG_TEMPLATE.as_bytes())?;
@@ -184,17 +192,18 @@ fn ensure_config() -> Result<Option<PathBuf>> {
     Ok(config)
 }
 
-/// Sets `library =` in config.toml, replacing the line that sets or shows it, so the comments stay.
-fn set_default_library(config: Option<&Path>, dir: &Path) -> Result<()> {
+fn device_config_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("yeda/config.toml"))
+}
+
+/// Replacing the line that sets or shows the key preserves the surrounding comments.
+fn set_device_value(config: Option<&Path>, key: &str, value: &str) -> Result<()> {
     let Some(config) = config else { return Ok(()) };
-    let home = dirs::home_dir();
-    let shown = match home.as_deref().and_then(|h| dir.strip_prefix(h).ok()) {
-        Some(rest) => format!("~/{}", rest.display()),
-        None => dir.display().to_string(),
-    };
-    let line = format!("library = {}", toml::Value::String(shown));
-    let text = fs::read_to_string(config).unwrap_or_default();
-    let at = text.lines().position(|l| l.trim_start_matches(['#', ' ']).starts_with("library ="));
+    let line = format!("{key} = {}", toml::Value::String(value.into()));
+    let text = yeda_fs::read_optional(config)?.unwrap_or_default();
+    let at = text.lines().position(|l| {
+        l.split_once('=').is_some_and(|(name, _)| name.trim_start_matches(['#', ' ', '\t']).trim_end() == key)
+    });
     let text = match at {
         Some(i) => text.lines().enumerate().map(|(n, l)| if n == i { line.as_str() } else { l }).collect::<Vec<_>>().join("\n") + "\n",
         None => format!("{line}\n{text}"),
@@ -209,6 +218,9 @@ const CONFIG_TEMPLATE: &str = r#"# Settings for this device. Everything else goe
 # The library yeda opens when given no folder and not started inside one.
 # library = "~/papers"
 
+# Keys: "vim", or "non-vim" for arrows, Ctrl, Alt and F-keys. yeda init asks.
+# key_scheme = "vim"
+
 # The PDF reader: "default" is yeda's own. Another command is run as <command> <pdf>
 # --annotations <dir>, and yeda sees only the annotations it saves in the PDF (x extracts them).
 # reader = "default"
@@ -218,7 +230,7 @@ const CONFIG_TEMPLATE: &str = r#"# Settings for this device. Everything else goe
 # kind = "local"
 # path = "~/Zotero/storage"
 
-# Key bindings, per context (normal, library, graph, cluster, table, annotations); "" unbinds a key.
+# Key bindings override the chosen scheme per context (normal, library, graph, cluster, table, annotations); "" unbinds a key.
 # [keys.normal]
 # "ctrl-d" = "half-down"
 "#;
@@ -303,10 +315,22 @@ fn print_completions(shell: Shell) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    clap_complete::CompleteEnv::with_factory(<Cli as clap::CommandFactory>::command).complete();
-    let cli = <Cli as clap::Parser>::parse();
+    use clap::{CommandFactory, FromArgMatches, parser::ValueSource};
+
+    clap_complete::CompleteEnv::with_factory(Cli::command).complete();
+    let mut matches = Cli::command().get_matches();
+    let device_read_keys = matches.subcommand_matches("read")
+        .is_some_and(|read| read.value_source("keys") == Some(ValueSource::DefaultValue));
+    let cli = Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|err| err.exit());
     let action = match cli.action {
-        Some(Action::Read(args)) => {
+        Some(Action::Read(mut args)) => {
+            if device_read_keys {
+                let config = device_config_path().as_deref().map(yeda_fs::read_optional).transpose()?.flatten();
+                args.keys = match keys::scheme(config.as_deref())? {
+                    keys::Scheme::Vim => yeda_reader_lib::KeyScheme::Vim,
+                    keys::Scheme::NonVim => yeda_reader_lib::KeyScheme::NonVim,
+                };
+            }
             yeda_reader_lib::run_with(args);
             return Ok(());
         }

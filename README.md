@@ -3,7 +3,7 @@
 <!-- The yeda-tui and yeda-android parts are copied from their READMEs by scripts/readme.py; edit those instead. -->
 <!-- yeda-tui -->
 <p align="center"><b>A terminal reference manager whose library is plain TOML and Markdown in git.</b><br>
-⌨️ Vim keys · 🖍️ Zotero-compatible PDF annotations · 🕸️ citation graphs · 📊 LLM literature tables · 🔎 paper discovery · 📱 Android companion app</p>
+⌨️ Vim or non-vim keys · 🖍️ Zotero-compatible PDF annotations · 🕸️ citation graphs · 📊 LLM literature tables · 🔎 paper discovery · 📱 Android companion app</p>
 
 ![yeda's main window](yeda-tui/screenshots/main.png)
 
@@ -53,7 +53,7 @@ One row per paper, one column per question, filled in by an LLM (`:summarize`). 
 - **Script:** most commands run without the TUI and pipe keys: `yeda search coll:thesis | yeda cite - --format apa`.
 - **Complete:** Tab completes subcommands, options and citation keys: add `source <(yeda completions bash)` to `~/.bashrc` (`zsh` likewise in `~/.zshrc`), or `yeda completions fish | source` to fish's `config.fish`.
 
-Every action is a command with a rebindable key: [keys and commands](yeda-tui/KEYS.md), [the reader's keys](yeda-tui/../yeda-reader/KEYS.md). Inside yeda, `?` lists them and `:help` is the guide. LLM providers, secrets, PDF storage and the library format are in [CONFIG.md](yeda-tui/../CONFIG.md).
+Every action is a command with a rebindable key: [keys and commands](yeda-tui/KEYS.md) ([non-vim keys](yeda-tui/KEYS-non-vim.md)), [the reader's keys](yeda-tui/../yeda-reader/KEYS.md). Inside yeda, `?` (vim) or `F1` (non-vim) lists them and `:help` is the guide. LLM providers, secrets, PDF storage and the library format are in [CONFIG.md](yeda-tui/../CONFIG.md).
 
 ## Requirements
 yeda runs on Linux only; macOS and Windows have no secret store backend yet ([#292](https://github.com/yuvve/yeda/issues/292)).

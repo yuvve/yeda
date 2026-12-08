@@ -1,4 +1,5 @@
 use crate::field::{Done, Edit, Kind, Opt};
+use crate::keys::Scheme;
 use crate::nav::{self, Nav};
 use crate::ui::{cut, draw_options, editing_spans, wrapped};
 use anyhow::Result;
@@ -27,6 +28,7 @@ const INIT_DESTS: [(Dest, &str); 4] = [(Dest::Folder, "a folder"), (Dest::Webdav
 
 /// What `yeda init` was told.
 pub struct Answers {
+    pub keys: Scheme,
     pub import: bool,
     pub zotero: PathBuf,
     pub library: PathBuf,
@@ -41,6 +43,7 @@ pub struct Answers {
 
 #[derive(Clone, Copy, PartialEq)]
 enum F {
+    Keys,
     Start,
     Zotero,
     Library,
@@ -54,7 +57,8 @@ enum F {
     Default,
 }
 
-const FIELDS: [(F, &str, &str); 11] = [
+const FIELDS: [(F, &str, &str); 12] = [
+    (F::Keys, "Keys", "vim keys (j/k, dd, :), or non-vim keys (arrows, Delete, Ctrl, Alt and F-keys); key_scheme in config.toml"),
     (F::Start, "Start", "import a Zotero library, or start an empty one"),
     (F::Zotero, "Zotero", "Zotero's data folder, the one holding zotero.sqlite; Zotero is only read"),
     (F::Library, "Library", "the new library's folder: created if missing; an existing yeda library gets what it lacks"),
@@ -69,10 +73,11 @@ const FIELDS: [(F, &str, &str); 11] = [
 ];
 
 fn picked(f: F) -> bool {
-    matches!(f, F::Start | F::Dest | F::Syncthing | F::Default)
+    matches!(f, F::Keys | F::Start | F::Dest | F::Syncthing | F::Default)
 }
 
 struct Form {
+    keys: Scheme,
     /// The Start field says import from Zotero.
     import: bool,
     values: Vec<String>,
@@ -87,12 +92,12 @@ struct Form {
 }
 
 impl Form {
-    fn new(library: &str) -> Self {
+    fn new(library: &str, keys: Scheme) -> Self {
         let mut values = vec![String::new(); FIELDS.len()];
         values[F::Zotero as usize] = "~/Zotero".into();
         values[F::Library as usize] = library.into();
         values[F::Folder as usize] = default_folder(Dest::Folder).into();
-        Self { import: false, values, dest: 0, stignore: true, make_default: true, sel: F::Start as usize, error: String::new(), edit: None, pending_d: false, searcher: Searcher::new() }
+        Self { keys, import: false, values, dest: 0, stignore: true, make_default: true, sel: F::Keys as usize, error: String::new(), edit: None, pending_d: false, searcher: Searcher::new() }
     }
 
     fn get(&self, f: F) -> &str {
@@ -147,6 +152,11 @@ impl Form {
 
     fn open_field(&mut self, at_start: bool) {
         self.edit = Some(match FIELDS[self.sel].0 {
+            F::Keys => {
+                let options = [("vim", "vim"), ("non-vim: arrows, Ctrl, Alt and F-keys", "non-vim")]
+                    .into_iter().map(|(label, value)| Opt { label: label.into(), value: value.into() }).collect();
+                Edit::new(self.keys.name(), Kind::Pick, options, at_start)
+            }
             F::Start => {
                 let options = [("a new, empty library", "init"), ("import from Zotero", "import")]
                     .into_iter().map(|(label, value)| Opt { label: label.into(), value: value.into() }).collect();
@@ -179,6 +189,7 @@ impl Form {
             match done {
                 Done::Commit(value) | Done::Save(value) => {
                     match FIELDS[self.sel].0 {
+                        F::Keys => self.keys = if value == Scheme::NonVim.name() { Scheme::NonVim } else { Scheme::Vim },
                         F::Start => self.import = value == "import",
                         F::Dest => self.set_dest(value.parse().expect("destination option has an index")),
                         F::Syncthing => self.stignore = value == "yes",
@@ -193,7 +204,7 @@ impl Form {
             }
             return Outcome::Stay;
         }
-        let nav = nav::nav(&k, &mut self.pending_d);
+        let nav = nav::nav(&k, &mut self.pending_d, self.keys);
         match nav {
             Nav::Close => return Outcome::Close,
             Nav::Save => return Outcome::Save,
@@ -244,7 +255,7 @@ impl Form {
             _ => None,
         };
         Ok(Answers {
-            import: self.import, zotero, library, dest, folder, dav,
+            keys: self.keys, import: self.import, zotero, library, dest, folder, dav,
             git_remote: Some(self.get(F::Git).to_string()).filter(|s| !s.is_empty()),
             stignore: self.stignore, make_default: self.make_default,
         })
@@ -270,8 +281,8 @@ pub fn expand(path: &str) -> PathBuf {
 }
 
 /// Asks for everything `yeda init` needs; `None` when quit with Esc.
-pub fn run(term: &mut DefaultTerminal, library: &str) -> Result<Option<Answers>> {
-    let mut form = Form::new(library);
+pub fn run(term: &mut DefaultTerminal, library: &str, keys: Scheme) -> Result<Option<Answers>> {
+    let mut form = Form::new(library, keys);
     loop {
         let page = term.draw(|f| draw(f, &form))?.area.height.saturating_sub(2) as usize;
         match event::read()? {
@@ -309,6 +320,7 @@ fn draw(f: &mut ratatui::Frame, form: &Form) {
             spans.extend(editing_spans(edit, field == F::Password, value_width));
         } else {
             let value = match field {
+                F::Keys => form.keys.name().into(),
                 F::Start => if form.import { "import from Zotero" } else { "a new, empty library" }.into(),
                 F::Dest => form.dests()[form.dest].1.into(),
                 F::Syncthing => if form.stignore { "yes" } else { "no" }.into(),
@@ -351,13 +363,14 @@ mod tests {
 
     fn form() -> Form {
         let library = std::env::temp_dir().join(format!("yeda-wizard-{}", std::process::id()));
-        Form::new(&library.to_string_lossy())
+        Form::new(&library.to_string_lossy(), Scheme::Vim)
     }
 
     #[test]
     fn start_picks_init_or_import() {
         let mut f = form();
-        assert_eq!(f.sel, F::Start as usize);
+        assert_eq!(f.sel, F::Keys as usize);
+        f.sel = F::Start as usize;
         assert!(!f.visible().contains(&(F::Zotero as usize)));
         for key in [KeyCode::Enter, KeyCode::Down, KeyCode::Enter] {
             f.key(key.into(), 10);
@@ -375,10 +388,23 @@ mod tests {
     }
 
     #[test]
+    fn keys_field_picks_non_vim_and_stops_letter_navigation() {
+        let mut f = form();
+        for key in [KeyCode::Enter, KeyCode::Down, KeyCode::Enter] {
+            f.key(key.into(), 10);
+        }
+        assert_eq!(f.keys, Scheme::NonVim);
+        f.key(KeyCode::Char('j').into(), 10);
+        assert_eq!(f.sel, F::Keys as usize);
+        f.key(KeyCode::Down.into(), 10);
+        assert_eq!(f.sel, F::Start as usize);
+        assert_eq!(f.answers().unwrap().keys, Scheme::NonVim);
+    }
+
+    #[test]
     fn choosing_dropbox_takes_the_paths_back_to_its_app_folder() {
         let mut f = form();
-        f.key(KeyCode::Down.into(), 10);
-        f.key(KeyCode::Down.into(), 10);
+        f.sel = F::Dest as usize;
         let next_dest = |f: &mut Form| {
             for key in [KeyCode::Enter, KeyCode::Down, KeyCode::Enter] {
                 assert!(matches!(f.key(KeyEvent::from(key), 10), Outcome::Stay));

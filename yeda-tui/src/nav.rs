@@ -1,3 +1,4 @@
+use crate::keys::Scheme;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5,7 +6,7 @@ pub enum Nav {
     Down, Up, HalfDown, HalfUp, First, Last, Open { at_start: bool }, Add, Delete, Filter, Save, Close, Other,
 }
 
-pub fn nav(k: &KeyEvent, pending_d: &mut bool) -> Nav {
+pub fn nav(k: &KeyEvent, pending_d: &mut bool, scheme: Scheme) -> Nav {
     let pending = std::mem::take(pending_d);
     if k.modifiers.contains(KeyModifiers::CONTROL) {
         return match k.code {
@@ -13,6 +14,7 @@ pub fn nav(k: &KeyEvent, pending_d: &mut bool) -> Nav {
             KeyCode::Char('u') => Nav::HalfUp,
             KeyCode::Char('a') => Nav::Add,
             KeyCode::Char('s') => Nav::Save,
+            KeyCode::Char('f') => Nav::Filter,
             _ => Nav::Other,
         };
     }
@@ -20,21 +22,51 @@ pub fn nav(k: &KeyEvent, pending_d: &mut bool) -> Nav {
         return Nav::Other;
     }
     match k.code {
-        KeyCode::Down | KeyCode::Char('j') => Nav::Down,
-        KeyCode::Up | KeyCode::Char('k') => Nav::Up,
-        KeyCode::Home | KeyCode::Char('g') => Nav::First,
-        KeyCode::End | KeyCode::Char('G') => Nav::Last,
-        KeyCode::Enter | KeyCode::Char('a') => Nav::Open { at_start: false },
-        KeyCode::Char('i') => Nav::Open { at_start: true },
-        KeyCode::Esc | KeyCode::Char('q') => Nav::Close,
-        KeyCode::Char('/') => Nav::Filter,
-        KeyCode::Char('d') if pending => Nav::Delete,
-        KeyCode::Char('d') => {
-            *pending_d = true;
-            Nav::Other
-        }
+        KeyCode::Down => Nav::Down,
+        KeyCode::Up => Nav::Up,
+        KeyCode::PageDown => Nav::HalfDown,
+        KeyCode::PageUp => Nav::HalfUp,
+        KeyCode::Home => Nav::First,
+        KeyCode::End => Nav::Last,
+        KeyCode::Enter => Nav::Open { at_start: false },
+        KeyCode::Esc => Nav::Close,
+        KeyCode::Delete => Nav::Delete,
+        KeyCode::Char(c) if scheme == Scheme::Vim => match c {
+            'j' => Nav::Down,
+            'k' => Nav::Up,
+            'g' => Nav::First,
+            'G' => Nav::Last,
+            'a' => Nav::Open { at_start: false },
+            'i' => Nav::Open { at_start: true },
+            'q' => Nav::Close,
+            '/' => Nav::Filter,
+            'd' if pending => Nav::Delete,
+            'd' => {
+                *pending_d = true;
+                Nav::Other
+            }
+            _ => Nav::Other,
+        },
         _ => Nav::Other,
     }
+}
+
+pub fn is_yes(k: &KeyEvent, scheme: Scheme) -> bool {
+    match scheme {
+        Scheme::Vim => k.code == KeyCode::Char('y') && k.modifiers.is_empty(),
+        Scheme::NonVim => k.code == KeyCode::Enter,
+    }
+}
+
+pub fn is_mark(k: &KeyEvent, scheme: Scheme) -> bool {
+    match scheme {
+        Scheme::Vim => k.code == KeyCode::Char('v') && !k.modifiers.contains(KeyModifiers::CONTROL),
+        Scheme::NonVim => k.code == KeyCode::Char(' ') && k.modifiers.is_empty(),
+    }
+}
+
+pub fn is_close(k: &KeyEvent, scheme: Scheme) -> bool {
+    k.code == KeyCode::Esc || (scheme == Scheme::Vim && k.code == KeyCode::Char('q'))
 }
 
 pub fn option_move(k: &KeyEvent) -> Option<Nav> {
@@ -90,10 +122,26 @@ mod tests {
     fn delete_requires_consecutive_plain_d_keys() {
         let mut pending = false;
         let d = KeyEvent::from(KeyCode::Char('d'));
-        assert_eq!(nav(&d, &mut pending), Nav::Other);
-        assert_eq!(nav(&KeyEvent::from(KeyCode::Tab), &mut pending), Nav::Other);
-        assert_eq!(nav(&d, &mut pending), Nav::Other);
-        assert_eq!(nav(&d, &mut pending), Nav::Delete);
-        assert_eq!(nav(&d, &mut pending), Nav::Other);
+        assert_eq!(nav(&d, &mut pending, Scheme::Vim), Nav::Other);
+        assert_eq!(nav(&KeyEvent::from(KeyCode::Tab), &mut pending, Scheme::Vim), Nav::Other);
+        assert_eq!(nav(&d, &mut pending, Scheme::Vim), Nav::Other);
+        assert_eq!(nav(&d, &mut pending, Scheme::Vim), Nav::Delete);
+        assert_eq!(nav(&d, &mut pending, Scheme::Vim), Nav::Other);
+    }
+
+    #[test]
+    fn non_vim_browses_and_deletes_without_letters() {
+        let mut pending = false;
+        let mut go = |code, modifiers, scheme| nav(&KeyEvent::new(code, modifiers), &mut pending, scheme);
+        let plain = KeyModifiers::NONE;
+        assert_eq!(go(KeyCode::Char('j'), plain, Scheme::Vim), Nav::Down);
+        assert_eq!(go(KeyCode::PageDown, plain, Scheme::Vim), Nav::HalfDown);
+        for code in [KeyCode::Char('j'), KeyCode::Char('d'), KeyCode::Char('d')] {
+            assert_eq!(go(code, plain, Scheme::NonVim), Nav::Other);
+        }
+        assert_eq!(go(KeyCode::Delete, plain, Scheme::NonVim), Nav::Delete);
+        assert_eq!(go(KeyCode::Char('f'), KeyModifiers::CONTROL, Scheme::NonVim), Nav::Filter);
+        assert_eq!(go(KeyCode::Down, plain, Scheme::NonVim), Nav::Down);
+        assert!(!pending);
     }
 }

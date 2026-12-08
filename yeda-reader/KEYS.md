@@ -2,66 +2,66 @@
 
 Generated from `src/vim.ts`; do not edit.
 
-| Keys | Does |
-| --- | --- |
-| `v` | Caret mode; again: select from the caret (visual); again: back to the caret |
-| `h` | Caret: previous character |
-| `l` | Caret: next character |
-| `j` | Scroll down; caret: next line |
-| `k` | Scroll up; caret: previous line |
-| `w` | Caret: next word |
-| `b` | Caret: word start |
-| `e` | Caret: word end |
-| `0` | Caret: line start |
-| `$` | Caret: line end |
-| `zz` | Caret: center the view on it |
-| `za` | Hide or show your annotations |
-| `zc` | Hide or show the critic's annotations (:critic in yeda) |
-| `zA` | Show or hide the annotations sidebar |
-| `zO` | Show or hide the outline sidebar |
-| `zC` | Column mode |
-| `Ctrl-d` | Scroll half a page down |
-| `Ctrl-u` | Scroll half a page up |
-| `J` | Next page |
-| `K` | Previous page |
-| `Space / Shift-Space` | Next / previous page |
-| `gg` | First page |
-| `G` | Last page |
-| `NG` | Go to page N |
-| `/` | Search |
-| `n` | Next search result; caret: move there |
-| `N` | Previous search result; caret: move there |
-| `+` | Zoom in |
-| `-` | Zoom out |
-| `=` | Reset zoom |
-| `o` | Visual: other end of the selection; area: other corner |
-| `go` | Jump to a section |
-| `ga` | Jump to an annotation |
-| `th` | Highlight tool; with a selection, highlight it |
-| `tu` | Underline tool; with a selection, underline it |
-| `tn` | Note tool; in caret mode, place a note at the caret |
-| `tx` | Text tool; in caret mode, place a text box at the caret |
-| `ta` | Image area tool; draws one from the keyboard, starting at the caret in caret mode |
-| `tk` | Ink tool (mouse or pen) |
-| `te` | Eraser tool (mouse or pen) |
-| `tp` | Back to selection |
-| `Cy` | Colour yellow for the selected annotations, else for the tools |
-| `Cr` | Colour red |
-| `Cg` | Colour green |
-| `Cb` | Colour blue |
-| `Cp` | Colour purple |
-| `Cm` | Colour magenta |
-| `Co` | Colour orange |
-| `Cx` | Colour gray |
-| `Enter` | Area: save the image annotation |
-| `Escape` | Leave area, visual or caret mode, else back to selection |
-| `]` | Select the next annotation |
-| `[` | Select the previous annotation |
-| `)` | Jump to the next section |
-| `(` | Jump to the previous section |
-| `dd` | Delete the selected annotation |
-| `c` | Edit the selected annotation's comment |
-| `T` | Edit the selected annotation's tags |
-| `y` | Copy the selected text |
-| `?` | Show this help |
-| `q` | Close the reader |
+| Vim | Non-vim | Does |
+| --- | --- | --- |
+| `v` | `F7` | Caret mode; again: select from the caret (visual); again: back to the caret |
+| `h` | `ArrowLeft` | Caret: previous character |
+| `l` | `ArrowRight` | Caret: next character |
+| `j` | `ArrowDown` | Scroll down; caret: next line |
+| `k` | `ArrowUp` | Scroll up; caret: previous line |
+| `w` | `Ctrl-ArrowRight` | Caret: next word |
+| `b` | `Ctrl-ArrowLeft` | Caret: word start |
+| `e` |  | Caret: word end |
+| `0` | `Home` | Caret: line start |
+| `$` | `End` | Caret: line end |
+| `zz` | `Alt-V z` | Caret: center the view on it |
+| `za` | `Alt-V a` | Hide or show your annotations |
+| `zc` | `Alt-V c` | Hide or show the critic's annotations (:critic in yeda) |
+| `zA` | `Alt-V A` | Show or hide the annotations sidebar |
+| `zO` | `Alt-V O` | Show or hide the outline sidebar |
+| `zC` | `Alt-V C` | Column mode |
+| `Ctrl-d` |  | Scroll half a page down |
+| `Ctrl-u` |  | Scroll half a page up |
+| `J` | `Alt-ArrowDown` | Next page |
+| `K` | `Alt-ArrowUp` | Previous page |
+| `Space / Shift-Space` | `Space / Shift-Space` | Next / previous page |
+| `gg` | `Ctrl-Home` | First page |
+| `G` | `Ctrl-End` | Last page |
+| `NG` |  | Go to page N |
+| `/` | `Ctrl-F` | Search |
+| `n` | `F3` | Next search result; caret: move there |
+| `N` | `Shift-F3` | Previous search result; caret: move there |
+| `+` | `Ctrl-= / Ctrl-+` | Zoom in |
+| `-` | `Ctrl--` | Zoom out |
+| `=` | `Ctrl-0` | Reset zoom |
+| `o` | `Tab` | Visual: other end of the selection; area: other corner |
+| `go` | `Alt-G o` | Jump to a section |
+| `ga` | `Alt-G a` | Jump to an annotation |
+| `th` | `Alt-T h` | Highlight tool; with a selection, highlight it |
+| `tu` | `Alt-T u` | Underline tool; with a selection, underline it |
+| `tn` | `Alt-T n` | Note tool; in caret mode, place a note at the caret |
+| `tx` | `Alt-T x` | Text tool; in caret mode, place a text box at the caret |
+| `ta` | `Alt-T a` | Image area tool; draws one from the keyboard, starting at the caret in caret mode |
+| `tk` | `Alt-T k` | Ink tool (mouse or pen) |
+| `te` | `Alt-T e` | Eraser tool (mouse or pen) |
+| `tp` | `Alt-T p` | Back to selection |
+| `Cy` | `Alt-C y` | Colour yellow for the selected annotations, else for the tools |
+| `Cr` | `Alt-C r` | Colour red |
+| `Cg` | `Alt-C g` | Colour green |
+| `Cb` | `Alt-C b` | Colour blue |
+| `Cp` | `Alt-C p` | Colour purple |
+| `Cm` | `Alt-C m` | Colour magenta |
+| `Co` | `Alt-C o` | Colour orange |
+| `Cx` | `Alt-C x` | Colour gray |
+| `Enter` | `Enter` | Area: save the image annotation |
+| `Escape` | `Escape` | Leave area, visual or caret mode, else back to selection |
+| `]` | `F8` | Select the next annotation |
+| `[` | `Shift-F8` | Select the previous annotation |
+| `)` | `F6` | Jump to the next section |
+| `(` | `Shift-F6` | Jump to the previous section |
+| `dd` | `Delete` | Delete the selected annotation |
+| `c` | `F2` | Edit the selected annotation's comment |
+| `T` | `Ctrl-T` | Edit the selected annotation's tags |
+| `y` | `Ctrl-C` | Copy the selected text |
+| `?` | `F1` | Show this help |
+| `q` | `Ctrl-Q` | Close the reader |

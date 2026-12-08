@@ -4,7 +4,7 @@ use crate::nav::{self, Nav};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Color;
-use crate::keys::{self, Keymap, Lookup};
+use crate::keys::{self, Keymap, Lookup, Scheme};
 use ratatui_image::picker::{Capability, Picker};
 use ratatui_image::protocol::StatefulProtocol;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -1099,12 +1099,14 @@ impl App {
             Mode::Secrets => self.secrets_key(k),
             Mode::Envvars => self.envvars_key(k),
             Mode::Confirm => {
+                let scheme = self.keymap.scheme();
+                let yes = nav::is_yes(&k, scheme);
                 self.mode = Mode::Normal;
                 let pending = self.confirming.take();
                 match pending {
                     Some((action, name)) if action == "setup-delete" => {
                         self.mode = Mode::SetupPick;
-                        if k.code == KeyCode::Char('y') && k.modifiers.is_empty() {
+                        if yes {
                             self.delete_setup_entry(&name);
                         } else {
                             self.status = "cancelled".into();
@@ -1112,22 +1114,22 @@ impl App {
                     }
                     Some((action, account)) if action == "secret-delete" => {
                         self.mode = Mode::Secrets;
-                        if k.code == KeyCode::Char('y') && k.modifiers.is_empty() {
+                        if yes {
                             self.remove_secret(account);
                         } else {
                             self.status = "cancelled".into();
                         }
                     }
-                    Some((action, _)) if k.code == KeyCode::Char('y') && action == "delete" => match self.current_filter().clone() {
+                    Some((action, _)) if yes && action == "delete" => match self.current_filter().clone() {
                         Filter::Search(name, _) if self.pane == Pane::Sidebar => self.delete_search(&name),
                         _ => self.delete_selected(),
                     },
-                    Some((action, command)) if k.code == KeyCode::Char('y') && action == "command" => {
+                    Some((action, command)) if yes && action == "command" => {
                         self.confirmed = true;
                         self.submit(Prompt::Command, &command);
                         self.confirmed = false;
                     }
-                    Some((action, args)) if k.code == KeyCode::Char('y') => {
+                    Some((action, args)) if yes => {
                         self.confirmed = true;
                         self.action(&action, &args);
                         self.confirmed = false;
@@ -1199,12 +1201,13 @@ impl App {
 
     /// Runs the action `name` from `ACTIONS`; false if there is none.
     fn action(&mut self, name: &str, args: &str) -> bool {
+        let yes_no = self.keymap.scheme().labels().yes_no;
         let n = self.targets().len();
         if !std::mem::take(&mut self.confirmed)
             && n > 1
             && let Some((_, what)) = CONFIRM_MANY.iter().find(|(a, _)| *a == name)
         {
-            self.status = format!("{what} {n} marked references? (y/n)");
+            self.status = format!("{what} {n} marked references? ({yes_no})");
             self.confirming = Some((name.into(), args.into()));
             self.mode = Mode::Confirm;
             return true;
@@ -1224,19 +1227,19 @@ impl App {
             }
             "delete" => match (self.pane, self.current_filter()) {
                 (Pane::Sidebar, Filter::Search(name, _)) => {
-                    self.status = format!("delete saved search '{name}'? (y/n)");
+                    self.status = format!("delete saved search '{name}'? ({yes_no})");
                     self.confirming = Some(("delete".into(), String::new()));
                     self.mode = Mode::Confirm;
                 }
                 (Pane::List, _) => match self.targets()[..] {
                     [] => {}
                     [i] => {
-                        self.status = format!("delete {}? (y/n)", self.lib.refs[i].key);
+                        self.status = format!("delete {}? ({yes_no})", self.lib.refs[i].key);
                         self.confirming = Some(("delete".into(), String::new()));
                     self.mode = Mode::Confirm;
                     }
                     ref many => {
-                        self.status = format!("delete {} marked references? (y/n)", many.len());
+                        self.status = format!("delete {} marked references? ({yes_no})", many.len());
                         self.confirming = Some(("delete".into(), String::new()));
                     self.mode = Mode::Confirm;
                     }
@@ -1624,7 +1627,7 @@ impl App {
     }
 
     fn history_key(&mut self, k: KeyEvent) {
-        let nav = nav::nav(&k, &mut self.pending_d);
+        let nav = nav::nav(&k, &mut self.pending_d, self.keymap.scheme());
         match nav {
             Nav::Close => self.mode = Mode::Prompt(Prompt::Command),
             Nav::Open { .. } => {
@@ -1971,13 +1974,14 @@ impl App {
     }
 
     fn setup_key(&mut self, k: KeyEvent) {
+        let scheme = self.keymap.scheme();
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         // Closing the form drops the result of a test or a pending browser sign-in.
         if self.setup.as_ref().is_some_and(|form| form.testing) {
-            if matches!(k.code, KeyCode::Esc | KeyCode::Char('q')) {
+            if nav::is_close(&k, scheme) {
                 self.setup_job = None;
                 self.close_setup();
-            } else if k.code == KeyCode::Char('y')
+            } else if nav::is_yes(&k, scheme)
                 && let Some(link) = self.setup.as_ref().and_then(|f| f.sign_in_url.clone())
             {
                 self.status = match self.copy(&link) {
@@ -1989,7 +1993,7 @@ impl App {
         }
         if let Some(form) = self.setup.as_mut().filter(|form| form.confirm_move) {
             form.confirm_move = false;
-            if k.code == KeyCode::Char('y') {
+            if nav::is_yes(&k, scheme) {
                 form.moving_confirmed = true;
                 return self.submit_setup();
             }
@@ -2014,7 +2018,7 @@ impl App {
             }
             return;
         }
-        let nav = nav::nav(&k, &mut self.pending_d);
+        let nav = nav::nav(&k, &mut self.pending_d, scheme);
         match nav {
             Nav::Open { .. } if sign_in => self.submit_setup(),
             Nav::Open { at_start } => self.open_setup_field(at_start),
@@ -2108,7 +2112,7 @@ impl App {
 
     fn init_llm_key(&mut self, k: KeyEvent) {
         let Some((_, choices, sel)) = self.init_llm_picker() else { return };
-        let nav = nav::nav(&k, &mut self.pending_d);
+        let nav = nav::nav(&k, &mut self.pending_d, self.keymap.scheme());
         match nav {
             Nav::Close => self.close_setup(),
             Nav::Open { .. } => match choices[sel].1 {
@@ -2287,6 +2291,7 @@ impl App {
     }
 
     fn websearch_key(&mut self, k: KeyEvent) {
+        let scheme = self.keymap.scheme();
         let Some(form) = &mut self.web_search else {
             self.mode = Mode::Normal;
             return;
@@ -2308,7 +2313,7 @@ impl App {
             }
             return;
         }
-        let nav = nav::nav(&k, &mut self.pending_d);
+        let nav = nav::nav(&k, &mut self.pending_d, scheme);
         match nav {
             Nav::Close => {
                 self.web_search = None;
@@ -2316,7 +2321,8 @@ impl App {
             }
             Nav::Open { at_start } => self.open_web_search_field(at_start),
             Nav::Save => self.save_web_search(),
-            Nav::Other if k.code == KeyCode::Char('e') && k.modifiers.is_empty() => {
+            Nav::Other if (scheme == Scheme::Vim && k.code == KeyCode::Char('e') && k.modifiers.is_empty())
+                || (scheme == Scheme::NonVim && k.code == KeyCode::F(2)) => {
                 let provider = match form.selected() {
                     Some(crate::websearch::Row::Provider(p)) => p,
                     _ => return,
@@ -2344,7 +2350,7 @@ impl App {
     fn save_web_search(&mut self) {
         let Some(form) = &self.web_search else { return };
         if form.searxng_in_use() && form.settings.searxng_url.is_none() {
-            self.status = "searxng needs an instance URL: press e".into();
+            self.status = format!("searxng needs an instance URL: press {}", self.keymap.scheme().labels().edit);
             return;
         }
         let section = form.section();
@@ -2375,7 +2381,7 @@ impl App {
     }
 
     fn setup_menu_key(&mut self, k: KeyEvent) {
-        let nav = nav::nav(&k, &mut self.pending_d);
+        let nav = nav::nav(&k, &mut self.pending_d, self.keymap.scheme());
         match nav {
             Nav::Open { .. } => {
                 let Some(row) = self.setup_menu.get(self.setup_menu_sel) else { return };
@@ -2446,6 +2452,7 @@ impl App {
     }
 
     fn setup_pick_key(&mut self, k: KeyEvent) {
+        let scheme = self.keymap.scheme();
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let Some(picker) = &mut self.setup_picker else {
             self.mode = Mode::Normal;
@@ -2483,7 +2490,7 @@ impl App {
             }
             return;
         }
-        let nav = nav::nav(&k, &mut self.pending_d);
+        let nav = nav::nav(&k, &mut self.pending_d, scheme);
         match nav {
             Nav::Close if self.input.is_empty() => self.close_setup_picker(),
             Nav::Close => {
@@ -2495,10 +2502,12 @@ impl App {
                 picker.typing = true;
                 self.cursor_back = 0;
             }
-            Nav::Other if !ctrl && k.code == KeyCode::Char('*') && picker.kind == setup::Kind::Storage => self.make_default(),
+            Nav::Other if picker.kind == setup::Kind::Storage
+                && ((scheme == Scheme::Vim && !ctrl && k.code == KeyCode::Char('*'))
+                    || (scheme == Scheme::NonVim && k.code == KeyCode::Char('d') && k.modifiers == KeyModifiers::ALT)) => self.make_default(),
             Nav::Delete => {
                 let Some(option) = picker.options.get(picker.sel) else { return };
-                self.status = format!("Delete {} '{}'? y/n", setup::kind_name(picker.kind), option.name);
+                self.status = format!("Delete {} '{}'? {}", setup::kind_name(picker.kind), option.name, scheme.labels().yes_no);
                 self.confirming = Some(("setup-delete".into(), option.name.clone()));
                 self.mode = Mode::Confirm;
             }
@@ -2517,7 +2526,7 @@ impl App {
         let Some(option) = picker.options.get(picker.sel) else { return };
         let kind = picker.kind;
         if kind == setup::Kind::Proxy && yeda_core::fulltext::proxy_preset(&option.name).is_some() {
-            self.status = format!("{} is a preset and cannot be edited; dd removes it", option.name);
+            self.status = format!("{} is a preset and cannot be edited; {} removes it", option.name, self.keymap.scheme().labels().delete);
             return;
         }
         self.setup = Some(SetupForm::new(kind, &option.name, &self.lib));
@@ -2688,7 +2697,7 @@ impl App {
         };
         if old_url != p.url() && !std::mem::take(&mut form.moving_confirmed) {
             form.confirm_move = true;
-            self.status = format!("move the key of '{old_name}' from {old_url} to {}? (y/n)", p.url());
+            self.status = format!("move the key of '{old_name}' from {old_url} to {}? ({})", p.url(), self.keymap.scheme().labels().yes_no);
             return;
         }
         form.moving_confirmed = false;
@@ -2946,7 +2955,7 @@ impl App {
             }
             return;
         }
-        let nav = nav::nav(&k, &mut self.pending_d);
+        let nav = nav::nav(&k, &mut self.pending_d, self.keymap.scheme());
         match nav {
             Nav::Open { at_start } => self.open_filter_field(at_start),
             Nav::Delete => form.values[i].clear(),
@@ -2980,7 +2989,7 @@ impl App {
 
     /// Enter on the current sort field flips its direction.
     fn sort_key(&mut self, k: KeyEvent) {
-        let nav = nav::nav(&k, &mut self.pending_d);
+        let nav = nav::nav(&k, &mut self.pending_d, self.keymap.scheme());
         match nav {
             Nav::Close => self.mode = Mode::Normal,
             Nav::Open { .. } => {
@@ -3017,7 +3026,7 @@ impl App {
     }
 
     fn table_pick_key(&mut self, k: KeyEvent) {
-        let nav = nav::nav(&k, &mut self.pending_d);
+        let nav = nav::nav(&k, &mut self.pending_d, self.keymap.scheme());
         match nav {
             Nav::Close => {
                 self.table_pick = None;
@@ -3052,7 +3061,7 @@ impl App {
     }
 
     fn pdf_pick_key(&mut self, k: KeyEvent) {
-        let nav = nav::nav(&k, &mut self.pending_d);
+        let nav = nav::nav(&k, &mut self.pending_d, self.keymap.scheme());
         match nav {
             Nav::Close => {
                 self.pdf_pick = None;
@@ -3083,6 +3092,8 @@ impl App {
     }
 
     fn help_key(&mut self, k: KeyEvent) {
+        let scheme = self.keymap.scheme();
+        let vim = scheme == Scheme::Vim;
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let half = (self.page / 2).max(1) as u16;
         let hit = self.help_hit.take();
@@ -3106,19 +3117,21 @@ impl App {
         }
         match k.code {
             KeyCode::Esc if !self.help_query.is_empty() => self.help_query.clear(),
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => self.mode = Mode::Normal,
-            KeyCode::Char('/') => {
+            code if code == KeyCode::Enter || nav::is_close(&k, scheme) => self.mode = Mode::Normal,
+            KeyCode::Char(c) if (vim && c == '/') || (ctrl && c == 'f') => {
                 self.help_query.clear();
                 self.help_typing = true;
             }
-            KeyCode::Char('n') => self.help_jump(true, hit),
-            KeyCode::Char('N') => self.help_jump(false, hit),
-            KeyCode::Char('d') if ctrl => self.help_scroll = self.help_scroll.saturating_add(half),
-            KeyCode::Char('u') if ctrl => self.help_scroll = self.help_scroll.saturating_sub(half),
-            KeyCode::Char('j') | KeyCode::Down => self.help_scroll = self.help_scroll.saturating_add(1),
-            KeyCode::Char('k') | KeyCode::Up => self.help_scroll = self.help_scroll.saturating_sub(1),
-            KeyCode::Char('g') => self.help_scroll = 0,
-            KeyCode::Char('G') => self.help_scroll = u16::MAX,
+            KeyCode::Char('n') if vim => self.help_jump(true, hit),
+            KeyCode::Char('N') if vim => self.help_jump(false, hit),
+            KeyCode::F(3) if !vim && k.modifiers.is_empty() => self.help_jump(true, hit),
+            KeyCode::F(3) if !vim && k.modifiers == KeyModifiers::SHIFT => self.help_jump(false, hit),
+            code if code == KeyCode::PageDown || (ctrl && code == KeyCode::Char('d')) => self.help_scroll = self.help_scroll.saturating_add(half),
+            code if code == KeyCode::PageUp || (ctrl && code == KeyCode::Char('u')) => self.help_scroll = self.help_scroll.saturating_sub(half),
+            code if code == KeyCode::Down || (vim && code == KeyCode::Char('j')) => self.help_scroll = self.help_scroll.saturating_add(1),
+            code if code == KeyCode::Up || (vim && code == KeyCode::Char('k')) => self.help_scroll = self.help_scroll.saturating_sub(1),
+            code if code == KeyCode::Home || (vim && code == KeyCode::Char('g')) => self.help_scroll = 0,
+            code if code == KeyCode::End || (vim && code == KeyCode::Char('G')) => self.help_scroll = u16::MAX,
             _ => {}
         }
     }
@@ -3270,7 +3283,7 @@ impl App {
             }
             return;
         }
-        let nav = nav::nav(&k, &mut self.pending_d);
+        let nav = nav::nav(&k, &mut self.pending_d, self.keymap.scheme());
         match nav {
             Nav::Close if self.input.is_empty() => self.cancel_chooser(),
             Nav::Close => {
@@ -3701,7 +3714,7 @@ impl App {
             self.mode = Mode::Normal;
             return;
         };
-        match form.key(k, &self.lib, &mut self.searcher, self.page) {
+        match form.key(k, &self.lib, &mut self.searcher, self.page, self.keymap.scheme()) {
             Outcome::Stay => {}
             Outcome::Close => {
                 self.discover_form = None;
@@ -3890,7 +3903,7 @@ impl App {
     }
 
     fn git_key(&mut self, k: KeyEvent) {
-        if matches!(k.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
+        if k.code == KeyCode::Enter || nav::is_close(&k, self.keymap.scheme()) {
             self.mode = Mode::Normal;
         }
     }
@@ -3918,36 +3931,40 @@ impl App {
     }
 
     fn diff_key(&mut self, k: KeyEvent) {
+        let scheme = self.keymap.scheme();
+        let vim = scheme == Scheme::Vim;
         let Some(v) = &mut self.diff else { return self.mode = Mode::Normal };
         if std::mem::take(&mut v.confirming) {
-            match k.code {
-                KeyCode::Char('y') => self.undo_changes(),
-                _ => self.status = "cancelled".into(),
+            if nav::is_yes(&k, scheme) {
+                self.undo_changes();
+            } else {
+                self.status = "cancelled".into();
             }
             return;
         }
         let (sel, d, ctrl) = (v.sel, std::mem::take(&mut v.d), k.modifiers.contains(KeyModifiers::CONTROL));
         match k.code {
-            KeyCode::Char('j') | KeyCode::Down => self.show_diff(sel + 1),
-            KeyCode::Char('k') | KeyCode::Up => self.show_diff(sel.saturating_sub(1)),
-            KeyCode::Char('d') if ctrl => v.scroll = v.scroll.saturating_add(10),
-            KeyCode::Char('u') if ctrl => v.scroll = v.scroll.saturating_sub(10),
-            KeyCode::Char('v') => {
+            code if code == KeyCode::Down || (vim && code == KeyCode::Char('j')) => self.show_diff(sel + 1),
+            code if code == KeyCode::Up || (vim && code == KeyCode::Char('k')) => self.show_diff(sel.saturating_sub(1)),
+            code if code == KeyCode::PageDown || (ctrl && code == KeyCode::Char('d')) => v.scroll = v.scroll.saturating_add(10),
+            code if code == KeyCode::PageUp || (ctrl && code == KeyCode::Char('u')) => v.scroll = v.scroll.saturating_sub(10),
+            _ if nav::is_mark(&k, scheme) => {
                 if !v.marked.remove(&sel) {
                     v.marked.insert(sel);
                 }
                 self.show_diff(sel + 1);
             }
-            KeyCode::Char('d') if d => {
+            code if (vim && d && code == KeyCode::Char('d')) || (!vim && code == KeyCode::Delete) => {
+                let yes_no = scheme.labels().yes_no;
                 v.confirming = true;
                 self.status = match v.marked.len() {
-                    0 => format!("undo the changes to {}? (y/n)", v.changes[sel].path),
-                    1 => format!("undo the changes to {}? (y/n)", v.changes[*v.marked.first().unwrap()].path),
-                    n => format!("undo the changes to {n} marked files? (y/n)"),
+                    0 => format!("undo the changes to {}? ({yes_no})", v.changes[sel].path),
+                    1 => format!("undo the changes to {}? ({yes_no})", v.changes[*v.marked.first().unwrap()].path),
+                    n => format!("undo the changes to {n} marked files? ({yes_no})"),
                 };
             }
-            KeyCode::Char('d') => v.d = true,
-            KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Normal,
+            KeyCode::Char('d') if vim => v.d = true,
+            _ if nav::is_close(&k, scheme) => self.mode = Mode::Normal,
             _ => {}
         }
     }
@@ -4030,7 +4047,7 @@ impl App {
                 self.mode = Mode::Normal;
                 self.status = format!("running {} steps…", self.plan_queue.len());
             }
-            KeyCode::Esc | KeyCode::Char('q') => {
+            _ if nav::is_close(&k, self.keymap.scheme()) => {
                 self.plan = None;
                 self.log.write("do: cancelled");
                 self.mode = Mode::Normal;
@@ -4099,10 +4116,11 @@ impl App {
     }
 
     fn found_key(&mut self, k: KeyEvent) {
+        let scheme = self.keymap.scheme();
         let n = self.found.len();
-        let nav = nav::nav(&k, &mut self.pending_d);
+        let nav = nav::nav(&k, &mut self.pending_d, scheme);
         match nav {
-            Nav::Other if !k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('v') && n > 0 => {
+            Nav::Other if n > 0 && nav::is_mark(&k, scheme) => {
                 if !self.found_marked.remove(&self.found_sel) {
                     self.found_marked.insert(self.found_sel);
                 }
@@ -4123,7 +4141,10 @@ impl App {
                     (_, false) => self.submit(Prompt::Add, &ids.join("\n")),
                 }
             }
-            Nav::Other if !k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('o') => {
+            Nav::Other if k.code == KeyCode::Char('o') && match scheme {
+                Scheme::Vim => !k.modifiers.contains(KeyModifiers::CONTROL),
+                Scheme::NonVim => k.modifiers == KeyModifiers::CONTROL,
+            } => {
                 if let Some(id) = self.found.get(self.found_sel).and_then(Candidate::id) {
                     let url = if id.starts_with("10.") { format!("https://doi.org/{id}") } else { id };
                     self.xdg_open(url);
@@ -4140,7 +4161,7 @@ impl App {
         if std::mem::take(&mut self.confirmed) || n < 2 {
             return true;
         }
-        self.status = format!("{what} {n} references? (y/n)");
+        self.status = format!("{what} {n} references? ({})", self.keymap.scheme().labels().yes_no);
         self.confirming = Some(("command".into(), command.into()));
         self.mode = Mode::Confirm;
         false
@@ -4601,7 +4622,7 @@ impl App {
     }
 
     fn envvars_key(&mut self, k: KeyEvent) {
-        let nav = nav::nav(&k, &mut self.pending_d);
+        let nav = nav::nav(&k, &mut self.pending_d, self.keymap.scheme());
         match nav {
             Nav::Open { .. } => {
                 self.status = match self.selected_envvar() {
@@ -4618,7 +4639,8 @@ impl App {
     }
 
     fn secrets_key(&mut self, k: KeyEvent) {
-        let nav = nav::nav(&k, &mut self.pending_d);
+        let scheme = self.keymap.scheme();
+        let nav = nav::nav(&k, &mut self.pending_d, scheme);
         match nav {
             Nav::Open { .. } => {
                 let Some(item) = self.secret_items.get(self.secret_sel) else { return };
@@ -4628,7 +4650,7 @@ impl App {
             }
             Nav::Delete => {
                 let Some(item) = self.secret_items.get(self.secret_sel) else { return };
-                self.status = format!("Remove the stored secret for {}? y/n", item.label);
+                self.status = format!("Remove the stored secret for {}? {}", item.label, scheme.labels().yes_no);
                 self.confirming = Some(("secret-delete".into(), item.account.clone()));
                 self.mode = Mode::Confirm;
             }
@@ -5344,6 +5366,7 @@ impl App {
             None => {
                 let mut c = Command::new(std::env::current_exe().unwrap_or_else(|_| "yeda".into()));
                 c.arg("read");
+                c.arg("--keys").arg(self.keymap.scheme().name());
                 c
             }
         };
@@ -6665,12 +6688,21 @@ path = "papers"
 
     #[test]
     fn setup_picker_deletes_only_confirmed_unused_config_entries() {
+        setup_picker_delete_contract(None, &[KeyCode::Char('d'), KeyCode::Char('d')], KeyCode::Char('y'), "y");
+    }
+
+    #[test]
+    fn non_vim_keys_delete_setup_entries_with_delete_and_enter() {
+        setup_picker_delete_contract(Some("key_scheme = \"non-vim\""), &[KeyCode::Delete], KeyCode::Enter, "Enter");
+    }
+
+    fn setup_picker_delete_contract(device: Option<&str>, delete: &[ratatui::crossterm::event::KeyCode], confirm: ratatui::crossterm::event::KeyCode, yes: &str) {
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         use std::fs;
         use super::{App, Mode, Prompt};
         use yeda_core::library::{CONFIG, ai_path, ref_path};
 
-        let dir = std::env::temp_dir().join(format!("yeda-setup-delete-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yeda-setup-delete-{yes}-{}", std::process::id()));
         let config = dir.join(CONFIG);
         let original = r#"[llm_defaults]
 default = "a"
@@ -6703,21 +6735,26 @@ columns = ["group"]
             fs::write(path, text).unwrap();
         }
         let lib = crate::load_library(&dir).unwrap();
-        let mut app = App::new(dir.clone(), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(None).unwrap());
-        let delete = KeyEvent::from(KeyCode::Char('d'));
-        let confirm = KeyEvent::from(KeyCode::Char('y'));
+        let mut app = App::new(dir.clone(), lib, ratatui_image::picker::Picker::halfblocks(), crate::keys::Keymap::load(device).unwrap());
+        let confirm = KeyEvent::from(confirm);
         let ask_delete = |app: &mut App| {
-            app.on_key(delete);
-            app.on_key(delete);
+            for &key in delete {
+                app.on_key(KeyEvent::from(key));
+            }
         };
 
         app.submit(Prompt::Command, "setup llm providers");
+        if device.is_some() {
+            app.on_key(KeyCode::Char('d').into());
+            app.on_key(KeyCode::Char('d').into());
+            assert!(app.mode == Mode::SetupPick);
+        }
         ask_delete(&mut app);
         assert!(app.mode == Mode::Confirm && app.status.contains("'p'"));
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
         terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
         let screen: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
-        assert!(screen.contains("y deletes · any other key cancels"));
+        assert!(screen.contains(&format!("{yes} deletes · any other key cancels")));
         app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(app.mode == Mode::SetupPick);
         assert_eq!(fs::read_to_string(&config).unwrap(), original);

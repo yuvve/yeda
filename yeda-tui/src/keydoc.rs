@@ -77,7 +77,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (":save <name>", "save the current search"),
     (":tag <tag> …", "add these tags to the selected or marked references; quote a tag with spaces"),
     (":summarize[!] [table] [--llm <profile>]", "fill the reference's table row with an LLM; ! overwrites"),
-    (":critic [--llm <profile>]", "have the LLM review the selected paper critically, with the marked ones as context: its claims, conclusions, filler, errors and references, checked in OpenAlex; the reader shows the result as annotations, zc hides them; again replaces them"),
+    (":critic [--llm <profile>]", "have the LLM review the selected paper critically, with the marked ones as context: its claims, conclusions, filler, errors and references, checked in OpenAlex; the reader shows the result as annotations, zc (Alt-V c) hides them; again replaces them"),
     (":cancel", "stop summarizing after the current paper"),
     (":export <table> <file.csv>", "export a table"),
     (":attach <file.pdf> [storage]", "add a PDF, copying or uploading it to a storage"),
@@ -86,7 +86,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (":storage migrate <storage>", "copy the PDFs in the default storage there, keeping their annotations, then make it the default; the originals stay"),
     (":detach", "remove one of the selected reference's PDFs with its annotations; the file stays where it is"),
     (":sync", "commit, pull and push the library with git"),
-    (":diff", "the library's changes since the last :sync; v marks, d d undoes the selected or marked files"),
+    (":diff", "the library's changes since the last :sync; v (Space) marks, d d (Delete) undoes the selected or marked files"),
     (":git-init [url]", "make the library folder a git repository and commit it; with a URL, push it there as origin"),
     (":graph[!] [citations]", "citation graph of the selected or marked references, from OpenAlex (:help explains it)"),
     (":graph tags", "the selected or marked references and their tags, clustered"),
@@ -95,9 +95,9 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (":found", "the papers the last :discover found"),
     (":history", "past commands; Enter puts one on the command line (Ctrl-R there)"),
     (":setup", "list everything :setup sets, as it is set now; Enter changes one"),
-    (":setup llm providers|profiles, :setup storage|table", "Enter edits, Ctrl-A adds, dd deletes, / filters; * in storage sets the default"),
+    (":setup llm providers|profiles, :setup storage|table", "Enter edits, Ctrl-A adds, dd (Delete) deletes, / (Ctrl-F) filters; * (Alt-D) in storage sets the default"),
     (":setup openalex", "set the optional OpenAlex API key, testing it first"),
-    (":setup web-search", "the search providers :discover uses; Enter changes a row, e sets a key/URL"),
+    (":setup web-search", "the search providers :discover uses; Enter changes a row, e (F2) sets a key/URL"),
     (":setup proxy", "set the library proxies :fetch opens papers through"),
     (":setup llm defaults", "the profile every LLM feature uses, one per feature, and :sync's summary or none"),
     (":config [library|device]", "edit yeda.toml, or this device's config.toml, in $EDITOR"),
@@ -132,16 +132,41 @@ pub const TEXT_KEYS: &[(&str, &str)] = &[
 
 pub const MODAL_KEYS: &[(&str, &str)] = &[
     ("j / Down, k / Up", "browse next / previous row, wrapping"),
-    ("Ctrl-D / Ctrl-U", "browse half a page down / up, clamped"),
+    ("Ctrl-D / Ctrl-U, PageDown / PageUp", "browse half a page down / up, clamped"),
     ("g / Home, G / End", "browse first / last row"),
     ("Enter / a, i", "open a form field at the end, or at the start with i; act on a list item"),
     ("Ctrl-A (browse)", "add where available"),
-    ("dd (browse)", "clear a field or remove an item; confirm stored entries and secrets with y"),
-    ("/ (browse)", "type a list filter; Enter keeps it, Esc clears it"),
+    ("dd / Delete (browse)", "clear a field or remove an item; confirm stored entries and secrets with y"),
+    ("/, Ctrl-F (browse)", "type a list filter; Enter keeps it, Esc clears it"),
     ("Ctrl-S (browse)", "save or apply the form"),
     ("Esc / q (browse)", "close without saving; clear a list filter first"),
     ("Esc (init LLM setup)", "skip LLM setup and leave the library open; inside a field, undo the edit first"),
     ("Tab / Shift-Tab (browse)", "no action; other letters and digits do not edit a field"),
+];
+
+pub const MODAL_KEYS_NON_VIM: &[(&str, &str)] = &[
+    ("Down, Up", "browse next / previous row, wrapping"),
+    ("PageDown / PageUp, Ctrl-D / Ctrl-U", "browse half a page down / up, clamped"),
+    ("Home, End", "browse first / last row"),
+    ("Enter", "open a form field at the end, or act on a list item"),
+    ("Ctrl-A (browse)", "add where available"),
+    ("Delete (browse)", "clear a field or remove an item; confirm stored entries and secrets with Enter"),
+    ("Ctrl-F (browse)", "type a list filter; Enter keeps it, Esc clears it"),
+    ("Ctrl-S (browse)", "save or apply the form"),
+    ("Esc (browse)", "close without saving; clear a list filter first"),
+    ("Esc (init LLM setup)", "skip LLM setup and leave the library open; inside a field, undo the edit first"),
+    ("Tab / Shift-Tab (browse)", "no action; letters and digits do not edit a field"),
+    ("Space (:found, :diff)", "mark a row"),
+    ("Ctrl-O (:found)", "open the DOI"),
+    ("Delete (:diff)", "undo the selected or marked files"),
+    ("F2 (:setup web-search)", "set a key or URL"),
+    ("Alt-D (:setup storage)", "make it the default"),
+    ("F5 (:discover form)", "search without cached results"),
+    ("Ctrl-F, F3 / Shift-F3 (help)", "search, next / previous match"),
+    ("Enter (questions)", "confirm; any other key cancels"),
+];
+
+const MODAL_EDIT_KEYS: &[(&str, &str)] = &[
     ("typing (edit)", "edit text and fuzzy-filter the field's options"),
     ("Up / Down, Ctrl-P / Ctrl-N (edit)", "move the highlight; Up from the first match goes back to the typed text (free-text fields)"),
     ("Ctrl-D / Ctrl-U, PageDown / PageUp (edit)", "move the highlight half a page while options are shown"),
@@ -157,7 +182,7 @@ pub const NOTES: &[(&str, &str)] = &[
     ("mouse", "a click selects and focuses; the wheel moves the selection, or scrolls the graph"),
     ("narrow", "below 120 columns the right column is hidden, below 80 the library column too"),
     ("--name value", "an option, anywhere in a command (also --name=value; put a value with spaces in \"double quotes\"); -- ends options, so the rest is text"),
-    ("keys", "change them under [keys.<context>] in ~/.config/yeda/config.toml (:help shows how)"),
+    ("keys", "key_scheme = \"vim\" or \"non-vim\" in ~/.config/yeda/config.toml picks the scheme; change single keys under [keys.<context>] (:help shows how)"),
 ];
 
 /// The description of a bound command line, from the action or command it names.
@@ -171,7 +196,7 @@ pub fn describe(command: &str) -> String {
 /// The keymap grouped by command per context, then the fixed keys and the commands. A heading
 /// row has a key starting with `[`; a blank row separates sections. `contexts` holds each
 /// context's bindings as (keys, command line) in definition order.
-pub fn rows(contexts: &[(&str, Bindings)]) -> Vec<(String, String)> {
+pub fn rows(contexts: &[(&str, Bindings)], modal: &[(&str, &str)]) -> Vec<(String, String)> {
     let mut rows: Vec<(String, String)> = Vec::new();
     for (context, bindings) in contexts {
         let mut grouped: Vec<(&str, Vec<&str>)> = Vec::new();
@@ -193,7 +218,7 @@ pub fn rows(contexts: &[(&str, Bindings)]) -> Vec<(String, String)> {
     rows.extend(TEXT_KEYS.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     rows.push((String::new(), String::new()));
     rows.push(("[modals]".into(), "browse or edit in forms and pickers".into()));
-    rows.extend(MODAL_KEYS.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    rows.extend(modal.iter().chain(MODAL_EDIT_KEYS).map(|(k, v)| (k.to_string(), v.to_string())));
     rows.push((String::new(), String::new()));
     rows.extend(COMMANDS.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     rows.push(("yeda completions <bash|zsh|fish>".into(), "set up Tab completion in your shell; see Shell completion in :help".into()));
@@ -204,8 +229,8 @@ pub fn rows(contexts: &[(&str, Bindings)]) -> Vec<(String, String)> {
 
 /// `rows` as Markdown: a table per section.
 #[allow(dead_code)] // only `build.rs` calls it
-pub fn markdown(rows: &[(String, String)]) -> String {
-    let mut out = String::from("# Keys and commands\n\nGenerated from the built-in key bindings; do not edit.\n");
+pub fn markdown(title: &str, rows: &[(String, String)]) -> String {
+    let mut out = format!("# {title}\n\nGenerated from the built-in key bindings; do not edit.\n");
     let mut open = false;
     for (key, text) in rows {
         if key.is_empty() && text.is_empty() {

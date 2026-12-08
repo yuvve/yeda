@@ -17,12 +17,22 @@ const string = (entry, name) => {
 	return match && JSON.parse(`"${match[1].slice(1, -1).replace(/\\'/g, "'").replace(/"/g, '\\"')}"`);
 };
 
+const keysOf = (entry, name) =>
+	entry.match(new RegExp(`\\b${name}: \\[([^\\]]*)\\]`))?.[1].split(',').map(k => string(`x: ${k.trim()}`, 'x')) ?? [];
+const modifierLabels = { C: 'Ctrl', A: 'Alt', S: 'Shift' };
+const keyLabel = (key) => key.replace(/^([CAS])-(.+)$/, (_, mod, name) =>
+	`${modifierLabels[mod]}-${name.length === 1 ? name.toUpperCase() : name}`);
+
 const rows = entries.map((entry) => {
-	const keys = entry.match(/keys: \[([^\]]*)\]/)?.[1].split(',').map(k => string(`x: ${k.trim()}`, 'x').replace(/^C-/, 'Ctrl-')) ?? [];
-	const label = string(entry, 'label') ?? keys.join(keys.every(k => k.length === 1) ? '' : ' ');
-	return `| \`${label}\` | ${string(entry, 'help')} |`;
+	const keys = keysOf(entry, 'keys').map(key => key.replace(/^C-/, 'Ctrl-'));
+	const label = string(entry, 'label');
+	const vim = label ?? keys.join(keys.every(k => k.length === 1) ? '' : ' ');
+	const nonVim = keysOf(entry, 'nonVim');
+	const other = nonVim.length ? label ?? nonVim.map(shortcut =>
+		shortcut.split(' ').map(keyLabel).join(' ')).join(' / ') : '';
+	return `| \`${vim}\` | ${other ? `\`${other}\`` : ''} | ${string(entry, 'help')} |`;
 });
 
-const text = `# Reader keys\n\nGenerated from \`src/vim.ts\`; do not edit.\n\n| Keys | Does |\n| --- | --- |\n${rows.join('\n')}\n`;
+const text = `# Reader keys\n\nGenerated from \`src/vim.ts\`; do not edit.\n\n| Vim | Non-vim | Does |\n| --- | --- | --- |\n${rows.join('\n')}\n`;
 const target = new URL('../KEYS.md', import.meta.url);
 if (!existsSync(target) || readFileSync(target, 'utf8') !== text) writeFileSync(target, text);

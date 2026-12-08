@@ -266,7 +266,7 @@ impl LlmDefaults {
 }
 
 /// The keys of the device config; `storage` may also be in `yeda.toml`.
-const DEVICE_KEYS: [&str; 4] = ["library", "reader", "keys", "storage"];
+const DEVICE_KEYS: [&str; 5] = ["library", "reader", "keys", "key_scheme", "storage"];
 
 pub const STATUSES: [&str; 5] = ["New", "To Read", "In Progress", "Read", "Not Reading"];
 
@@ -923,6 +923,14 @@ mod tests {
         };
         let text = String::from_utf8(bytes).unwrap();
         assert!(text.contains("future_key = 1") && text.contains("path = \"/shared\"") && text.contains("ml = \"red\""));
+    }
+
+    #[test]
+    fn key_scheme_is_device_only() {
+        let keys = "key_scheme = \"non-vim\"";
+        assert!(Library::parse(None, Some(keys), [], None).is_ok());
+        let err = Library::parse(Some(keys), None, [], None).unwrap_err();
+        assert_eq!(err.to_string(), "yeda.toml: `key_scheme` belongs in the device config (~/.config/yeda/config.toml)");
     }
 
     #[test]
