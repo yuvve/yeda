@@ -38,6 +38,7 @@ box = { kind = "dropbox", folder = "pdfs" }
 ```
 
 Each device can set its own folders under `[storage]`, in `~/.config/yeda/config.toml` on the desktop or `settings.toml` on Android.
+On the desktop, set the top-level `key_scheme` to `"vim"` (the default) or `"non-vim"` in the same file to choose the keys for the terminal app and PDF reader. `yeda init` asks for this choice.
 
 ## Fetching PDFs
 

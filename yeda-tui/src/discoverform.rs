@@ -2,6 +2,7 @@
 
 use crate::complete::Words;
 use crate::field::{Done, Edit, Kind, Opt};
+use crate::keys::Scheme;
 use crate::nav::{self, Nav};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::collections::HashSet;
@@ -144,7 +145,7 @@ impl DiscoverForm {
         }
     }
 
-    pub fn key(&mut self, k: KeyEvent, lib: &Library, s: &mut Searcher, page: usize) -> Outcome {
+    pub fn key(&mut self, k: KeyEvent, lib: &Library, s: &mut Searcher, page: usize, scheme: Scheme) -> Outcome {
         if let Some((row, edit)) = &mut self.edit {
             let row = *row;
             let done = edit.key(k, s);
@@ -171,11 +172,12 @@ impl DiscoverForm {
             }
             return Outcome::Stay;
         }
-        let nav = nav::nav(&k, &mut self.pending_d);
+        let nav = nav::nav(&k, &mut self.pending_d, scheme);
         match nav {
             Nav::Close => return Outcome::Close,
             Nav::Save => return Outcome::Search { fresh: false },
-            Nav::Other if k.code == KeyCode::Char('!') && !k.modifiers.contains(KeyModifiers::CONTROL) => {
+            Nav::Other if (scheme == Scheme::Vim && k.code == KeyCode::Char('!') && !k.modifiers.contains(KeyModifiers::CONTROL))
+                || (scheme == Scheme::NonVim && k.code == KeyCode::F(5)) => {
                 return Outcome::Search { fresh: true };
             }
             Nav::Open { at_start } => self.open_field(lib, at_start),
@@ -200,7 +202,7 @@ mod tests {
     const CONFIG: &str = "[llm.a]\nprovider = \"p\"\nmodel = \"m\"\n[llm.b]\nprovider = \"p\"\nmodel = \"m\"\n[providers.p]\nprotocol = \"chat-completions\"\nbase_url = \"https://x.test/v1\"\nauth = \"api-key\"\n[llm_defaults]\ndefault = \"b\"\n";
 
     fn key(form: &mut DiscoverForm, lib: &Library, code: KeyCode) -> Outcome {
-        form.key(KeyEvent::from(code), lib, &mut Searcher::new(), 10)
+        form.key(KeyEvent::from(code), lib, &mut Searcher::new(), 10, Scheme::Vim)
     }
 
     fn press(form: &mut DiscoverForm, lib: &Library, keys: &str) {
@@ -248,7 +250,7 @@ mod tests {
         form.sel = form.rows().iter().position(|r| *r == Row::Text).unwrap();
         key(&mut form, &lib, KeyCode::Enter);
         press(&mut form, &lib, "robots  decentralized");
-        let outcome = form.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL), &lib, &mut Searcher::new(), 10);
+        let outcome = form.key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL), &lib, &mut Searcher::new(), 10, Scheme::Vim);
         assert!(matches!(outcome, Outcome::Search { fresh: false }));
         assert_eq!(form.summary(), "uses 1 paper · text · a");
         assert_eq!(form.text, "robots decentralized");

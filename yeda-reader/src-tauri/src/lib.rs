@@ -12,17 +12,26 @@ use tauri::State;
 use tauri::ipc::{InvokeBody, Request, Response};
 use yeda_core::annotations;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeyScheme {
+    #[default]
+    Vim,
+    NonVim,
+}
+
 pub struct Doc {
     pub pdf: PathBuf,
     pub annotations: PathBuf,
     pub page: Option<u32>,
+    pub keys: KeyScheme,
 }
 
 impl Doc {
     pub fn with_sidecar(pdf: PathBuf, page: Option<u32>) -> Doc {
         let mut sidecar = pdf.clone().into_os_string();
         sidecar.push(".annotations");
-        Doc { pdf, annotations: sidecar.into(), page }
+        Doc { pdf, annotations: sidecar.into(), page, keys: KeyScheme::Vim }
     }
 }
 
@@ -58,6 +67,7 @@ pub fn invoke_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> 
 struct Launch {
     title: String,
     page: Option<u32>,
+    keys: KeyScheme,
 }
 
 #[tauri::command]
@@ -65,7 +75,7 @@ fn launch(current: State<Current>) -> Option<Launch> {
     current
         .with(|doc| {
             let title = doc.pdf.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            Ok(Launch { title, page: doc.page })
+            Ok(Launch { title, page: doc.page, keys: doc.keys })
         })
         .ok()
 }
@@ -147,6 +157,9 @@ pub struct ReadArgs {
     /// Page to open at
     #[arg(long, value_name = "N")]
     pub page: Option<u32>,
+    /// Keys: vim or non-vim
+    #[arg(long, value_enum, default_value_t = KeyScheme::Vim)]
+    pub keys: KeyScheme,
 }
 
 #[derive(clap::Parser)]
@@ -158,7 +171,7 @@ struct Cli {
 
 fn doc(args: ReadArgs) -> Doc {
     let doc = Doc::with_sidecar(args.pdf, args.page);
-    Doc { annotations: args.annotations.unwrap_or(doc.annotations), ..doc }
+    Doc { annotations: args.annotations.unwrap_or(doc.annotations), keys: args.keys, ..doc }
 }
 
 pub fn run() {
@@ -189,7 +202,9 @@ mod tests {
         let parsed = doc(Cli::try_parse_from(["yeda-reader", "a/b.pdf", "--page", "3"]).unwrap().read);
         assert_eq!(parsed.annotations, Path::new("a/b.pdf.annotations"));
         assert_eq!(parsed.page, Some(3));
-        let parsed = doc(Cli::try_parse_from(["yeda-reader", "b.pdf", "--annotations", "lib/annotations/k"]).unwrap().read);
+        assert_eq!(parsed.keys, KeyScheme::Vim);
+        let parsed = doc(Cli::try_parse_from(["yeda-reader", "b.pdf", "--annotations", "lib/annotations/k", "--keys", "non-vim"]).unwrap().read);
         assert_eq!(parsed.annotations, Path::new("lib/annotations/k"));
+        assert_eq!(parsed.keys, KeyScheme::NonVim);
     }
 }

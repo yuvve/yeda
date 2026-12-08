@@ -4,7 +4,7 @@ use crate::field;
 use yeda_core::clusters::Kind;
 use crate::app::{App, Chooser, GraphTab, GUIDE, HelpPage, Mode, Pane, PickKind, Prompt, RightView, Typing};
 use crate::keydoc;
-use crate::keys::{self, Keymap};
+use crate::keys::{self, Keymap, Scheme};
 use yeda_core::browse::SortField;
 use yeda_core::search::{self, FILTER_FIELDS, FieldHit, Hits};
 use yeda_core::assist::{Action, Step};
@@ -234,7 +234,8 @@ fn draw_annotations(f: &mut Frame, app: &mut App, area: Rect) {
     let inner = outer.inner(bottom);
     f.render_widget(outer, bottom);
     let Some(a) = app.annots.get(app.annot_sel) else {
-        f.render_widget(Paragraph::new("No annotations. Press x to extract them from the PDF.").dim(), inner);
+        let extract = app.keymap.key_for("annotations", "extract");
+        f.render_widget(Paragraph::new(format!("No annotations. Press {extract} to extract them from the PDF.")).dim(), inner);
         return;
     };
     let text = annotation_text(&a.1);
@@ -319,7 +320,8 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
         title += &format!(" · {}:{v}", columns[*c]);
     }
     if !t.hidden.is_empty() {
-        title += &format!(" · {} hidden (+)", t.hidden.len());
+        let show = app.keymap.key_for("table", "table-show");
+        title += &format!(" · {} hidden ({show})", t.hidden.len());
     }
     let shown = &vis[t.left..right];
     let header = Row::new(shown.iter().map(|&c| Cell::from(columns[c].clone()))).style(Style::new().fg(Color::Cyan).bold());
@@ -582,11 +584,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     let anchor = if list.is_empty() { main } else { list };
     if let Some(c) = &app.chooser {
         let height = (c.options.len().min(10) as u16 + 2).min(bar.y);
+        let filter = app.keymap.scheme().labels().filter;
         let hint = match c.kind {
-            PickKind::Tags => " Enter toggle · Ctrl-A new tag · / filter · Ctrl-S save · Esc cancel ",
-            PickKind::AddTags => " Enter toggle · Ctrl-A new tag · / filter · Ctrl-S add · Esc cancel ",
-            PickKind::AddTo => " Enter pick · Ctrl-A new collection · / filter · Esc cancel ",
-            PickKind::Move => " Enter move · Ctrl-A new collection · / filter · Esc cancel ",
+            PickKind::Tags => format!(" Enter toggle · Ctrl-A new tag · {filter} filter · Ctrl-S save · Esc cancel "),
+            PickKind::AddTags => format!(" Enter toggle · Ctrl-A new tag · {filter} filter · Ctrl-S add · Esc cancel "),
+            PickKind::AddTo => format!(" Enter pick · Ctrl-A new collection · {filter} filter · Esc cancel "),
+            PickKind::Move => format!(" Enter move · Ctrl-A new collection · {filter} filter · Esc cancel "),
         };
         let width = anchor.width.max(hint.chars().count() as u16 + 2).min(main.width);
         let area = Rect::new(anchor.x.min(main.right() - width), bar.y - height, width, height);
@@ -594,7 +597,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         let sel = (c.typing != Some(Typing::Name)).then_some(c.sel);
         f.render_widget(Clear, area);
         f.render_stateful_widget(
-            List::new(items).block(block(hint.into(), true)).highlight_style(hl),
+            List::new(items).block(block(hint, true)).highlight_style(hl),
             area,
             &mut ListState::default().with_selected(sel),
         );
@@ -653,7 +656,9 @@ fn draw_filter(f: &mut Frame, app: &App, main: Rect) {
     let area = popup(main, 76, FILTER_FIELDS.len() as u16 + 3);
     let scroll = follow(form.sel, form.sel + 1, area.height.saturating_sub(2) as usize);
     f.render_widget(Clear, area);
-    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(block(" Filter · Enter edit · Ctrl-S apply · dd clear · Ctrl-X clear all · Esc ".into(), true)), area);
+    let delete = app.keymap.scheme().labels().delete;
+    let title = format!(" Filter · Enter edit · Ctrl-S apply · {delete} clear · Ctrl-X clear all · Esc ");
+    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(block(title, true)), area);
     if let Some(edit) = &app.edit {
         let y = (area.y + 1).saturating_add(form.sel as u16 - scroll);
         let x = area.x.saturating_add(13);
@@ -663,7 +668,6 @@ fn draw_filter(f: &mut Frame, app: &App, main: Rect) {
     }
 }
 
-const SIGN_IN_INTRO: &str = "yeda opened the sign-in link in your browser; press y to copy it, then finish signing in:";
 const CODE_INTRO: &str = "yeda opened this link in your browser; allow access, then paste the code it shows below and press Ctrl-S:";
 
 fn draw_init_llm(f: &mut Frame, app: &App, main: Rect) {
@@ -681,6 +685,7 @@ fn draw_init_llm(f: &mut Frame, app: &App, main: Rect) {
 
 fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
     let Some(form) = &app.setup else { return };
+    let l = app.keymap.scheme().labels();
     let fields = form.fields();
     let only = app.init_setup_field();
     let sign_in = app.init_sign_in();
@@ -740,10 +745,13 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
             lines.push(Line::raw(format!("{:>w$}  {line}", "")).style(Style::new().fg(Color::Yellow)));
         }
     }
-    let link = form.sign_in_url.as_ref().map(|url| (SIGN_IN_INTRO, url)).or(form.code_link.as_ref().map(|(url, _)| (CODE_INTRO, url)));
+    let link = form.sign_in_url.as_ref().map(|url| {
+        let intro = format!("yeda opened the sign-in link in your browser; press {} to copy it, then finish signing in:", l.yes);
+        (std::borrow::Cow::Owned(intro), url)
+    }).or_else(|| form.code_link.as_ref().map(|(url, _)| (std::borrow::Cow::Borrowed(CODE_INTRO), url)));
     if let Some((intro, url)) = link {
         lines.push(Line::raw(""));
-        for hint in wrapped(intro, chars_per_line) {
+        for hint in wrapped(&intro, chars_per_line) {
             lines.push(Line::raw(format!("{:>w$}  {hint}", "")).dim());
         }
         for line in wrapped(url, chars_per_line) {
@@ -781,7 +789,8 @@ fn draw_setup(f: &mut Frame, app: &App, main: Rect) {
             " Enter edit · Ctrl-S save · Esc skip LLM setup ".into()
         }
     } else {
-        format!(" Enter edit · Ctrl-S {} · dd clear · Esc cancel ", if matches!(form.kind, crate::setup::Kind::Search | crate::setup::Kind::Reference | crate::setup::Kind::Proxy | crate::setup::Kind::Table | crate::setup::Kind::Provider | crate::setup::Kind::LlmDefaults) { "save" } else { "test and save" })
+        let save = if matches!(form.kind, crate::setup::Kind::Search | crate::setup::Kind::Reference | crate::setup::Kind::Proxy | crate::setup::Kind::Table | crate::setup::Kind::Provider | crate::setup::Kind::LlmDefaults) { "save" } else { "test and save" };
+        format!(" Enter edit · Ctrl-S {save} · {} clear · Esc cancel ", l.delete)
     };
     let scroll = follow(selected_row, selected_row + 1, area.height.saturating_sub(2) as usize);
     f.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(block(format!(" {what} ·{footer}"), true)), area);
@@ -802,13 +811,14 @@ fn striped(items: Vec<ListItem<'_>>, bg: Option<Color>) -> Vec<ListItem<'_>> {
 
 /// ✓ found in OpenAlex, ◎ already in the library.
 fn draw_found(f: &mut Frame, app: &App, main: Rect) {
+    let l = app.keymap.scheme().labels();
     let area = popup(main, main.width.saturating_sub(4).min(120), main.height.saturating_sub(2));
     let inner_width = area.width.saturating_sub(2) as usize;
     let marked = match app.found_marked.len() {
         0 => String::new(),
         n => format!("{n} marked · "),
     };
-    let frame = block(format!(" Found · {marked}✓ in OpenAlex · ◎ in library · v mark · Ctrl-A add · o open · q close "), true);
+    let frame = block(format!(" Found · {marked}✓ in OpenAlex · ◎ in library · {} mark · Ctrl-A add · {} open · {} close ", l.mark, l.open, l.close), true);
     let inner = frame.inner(area);
     let note = app.found_note.as_ref().map(|note| wrapped(note, inner.width as usize));
     let note_height = note.as_ref().map_or(0, |n| n.len() as u16).min(inner.height.saturating_sub(1));
@@ -857,6 +867,7 @@ fn draw_found(f: &mut Frame, app: &App, main: Rect) {
 }
 
 fn draw_secrets(f: &mut Frame, app: &App, main: Rect) {
+    let l = app.keymap.scheme().labels();
     let width = app.secret_items.iter().map(|s| s.label.chars().count()).max().unwrap_or(0);
     let items: Vec<ListItem> = app
         .secret_items
@@ -869,11 +880,15 @@ fn draw_secrets(f: &mut Frame, app: &App, main: Rect) {
     let items = striped(items, app.stripe);
     let lines = items.iter().map(ListItem::width).max().unwrap_or(0) as u16;
     let area = popup(main, lines.max(48) + 2, items.len() as u16 + 2);
-    let title = if app.mode == Mode::Confirm { " y deletes · any other key cancels " } else { " Secrets · Enter set · dd remove · Esc close " };
+    let title = if app.mode == Mode::Confirm {
+        format!(" {} deletes · any other key cancels ", l.yes)
+    } else {
+        format!(" Secrets · Enter set · {} remove · Esc close ", l.delete)
+    };
     f.render_widget(Clear, area);
     f.render_stateful_widget(
         List::new(items)
-            .block(block(title.into(), true))
+            .block(block(title, true))
             .highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
         area,
         &mut ListState::default().with_selected(Some(app.secret_sel)),
@@ -933,6 +948,7 @@ fn draw_setup_pick(f: &mut Frame, app: &App, main: Rect) {
     use crate::setup::Kind;
 
     let Some(picker) = &app.setup_picker else { return };
+    let l = app.keymap.scheme().labels();
     let (default, gutter) = match picker.kind {
         Kind::Llm => (app.lib.llm_defaults.default.as_deref(), "  "),
         Kind::Storage => (app.lib.fulltext.storage.as_deref(), "  "),
@@ -956,15 +972,15 @@ fn draw_setup_pick(f: &mut Frame, app: &App, main: Rect) {
     let items = striped(items, app.stripe);
     let lines = items.iter().map(ListItem::width).max().unwrap_or(0) as u16;
     let hint = match (app.mode, picker.kind) {
-        (Mode::Confirm, _) => " y deletes · any other key cancels ",
-        (_, Kind::Storage) => " Enter edit · Ctrl-A add · dd delete · / filter · * set default · Esc back ",
-        _ => " Enter edit · Ctrl-A add · dd delete · / filter · Esc back ",
+        (Mode::Confirm, _) => format!(" {} deletes · any other key cancels ", l.yes),
+        (_, Kind::Storage) => format!(" Enter edit · Ctrl-A add · {} delete · {} filter · {} set default · Esc back ", l.delete, l.filter, l.default),
+        _ => format!(" Enter edit · Ctrl-A add · {} delete · {} filter · Esc back ", l.delete, l.filter),
     };
     let width = (lines + 2).max(hint.chars().count() as u16).min(main.width.saturating_sub(4));
     let area = popup(main, width, items.len().max(1) as u16 + 2);
     f.render_widget(Clear, area);
     f.render_stateful_widget(
-        List::new(items).block(block(hint.into(), true)).highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
+        List::new(items).block(block(hint, true)).highlight_style(Style::new().add_modifier(Modifier::REVERSED)),
         area,
         &mut ListState::default().with_selected(Some(picker.sel)),
     );
@@ -972,6 +988,7 @@ fn draw_setup_pick(f: &mut Frame, app: &App, main: Rect) {
 
 fn draw_web_search(f: &mut Frame, app: &App, main: Rect) {
     let Some(form) = &app.web_search else { return };
+    let l = app.keymap.scheme().labels();
     let width = main.width.saturating_sub(4).min(100);
     let inner_width = (width as usize).saturating_sub(2);
     let rows = form.rows();
@@ -1001,7 +1018,7 @@ fn draw_web_search(f: &mut Frame, app: &App, main: Rect) {
         })
         .collect();
     lines.push(Line::raw(""));
-    lines.extend(wrapped(&form.hint(), inner_width).into_iter().map(|line| Line::raw(line).dim()));
+    lines.extend(wrapped(&form.hint(l.edit), inner_width).into_iter().map(|line| Line::raw(line).dim()));
     if form.store_unavailable {
         lines.push(Line::raw("(secret store unavailable)").dim());
     }
@@ -1011,9 +1028,9 @@ fn draw_web_search(f: &mut Frame, app: &App, main: Rect) {
     let height = (lines.len() as u16 + 3).min(main.height);
     let area = popup(main, width, height);
     let scroll = follow(form.sel, form.sel + 1, area.height.saturating_sub(2) as usize);
-    let title = " Web search · Enter change · e key/URL · Ctrl-S save · Esc cancel ";
+    let title = format!(" Web search · Enter change · {} key/URL · Ctrl-S save · Esc cancel ", l.edit);
     f.render_widget(Clear, area);
-    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(block(title.into(), true)), area);
+    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(block(title, true)), area);
     if let Some(edit) = &app.edit {
         let y = (area.y + 1).saturating_add(form.sel as u16 - scroll);
         let x = area.x.saturating_add(27);
@@ -1026,6 +1043,7 @@ fn draw_web_search(f: &mut Frame, app: &App, main: Rect) {
 fn draw_discover(f: &mut Frame, app: &App, main: Rect) {
     use crate::discoverform::Row;
     let Some(form) = &app.discover_form else { return };
+    let l = app.keymap.scheme().labels();
     let width = main.width.saturating_sub(4).min(100);
     let inner_width = (width as usize).saturating_sub(2);
     let text_width = inner_width.saturating_sub(2).max(10);
@@ -1068,15 +1086,15 @@ fn draw_discover(f: &mut Frame, app: &App, main: Rect) {
     let height = (lines.len() as u16 + 2).min(main.height);
     let area = popup(main, width, height);
     let scroll = follow(selected_lines.0, selected_lines.1, area.height.saturating_sub(2) as usize);
-    let title = " Discover · Ctrl-S search · ! search without cache · Esc close ";
+    let title = format!(" Discover · Ctrl-S search · {} search without cache · Esc close ", l.fresh);
     let footer = if form.edit.is_some() {
-        " Enter use · Tab complete · Esc cancel "
+        " Enter use · Tab complete · Esc cancel ".into()
     } else {
-        " Enter edit · Ctrl-A add paper · dd remove "
+        format!(" Enter edit · Ctrl-A add paper · {} remove ", l.delete)
     };
-    let frame = block(title.into(), true)
+    let frame = block(title, true)
         .title(Line::from(format!(" {} ", form.summary())).bold().right_aligned())
-        .title_bottom(Line::styled(footer.to_string(), Style::new().fg(Color::Yellow)));
+        .title_bottom(Line::styled(footer, Style::new().fg(Color::Yellow)));
     f.render_widget(Clear, area);
     f.render_widget(Paragraph::new(lines).scroll((scroll, 0)).block(frame), area);
     if let Some((row, edit)) = &form.edit {
@@ -1496,7 +1514,10 @@ fn draw_diff(f: &mut Frame, app: &App, main: Rect) {
         files,
         &mut ListState::default().with_selected(Some(v.sel)),
     );
-    let title = v.changes.get(v.sel).map_or(String::new(), |c| format!(" {} · v mark · d d undo · Ctrl-D Ctrl-U scroll · q close ", c.path));
+    let l = app.keymap.scheme().labels();
+    let title = v.changes.get(v.sel).map_or_else(String::new, |c| {
+        format!(" {} · {} mark · {} undo · {} scroll · {} close ", c.path, l.mark, l.delete, l.half, l.close)
+    });
     f.render_widget(Paragraph::new(lines).scroll((v.scroll, 0)).block(block(title, false)), diff);
 }
 
@@ -1523,7 +1544,11 @@ fn key_help(keymap: &Keymap) -> Vec<Line<'static>> {
         .iter()
         .map(|context| (*context, keymap.bindings(context).iter().map(|(seq, command)| (seq.concat(), command.clone())).collect()))
         .collect();
-    let rows = keydoc::rows(&contexts);
+    let modal = match keymap.scheme() {
+        Scheme::Vim => keydoc::MODAL_KEYS,
+        Scheme::NonVim => keydoc::MODAL_KEYS_NON_VIM,
+    };
+    let rows = keydoc::rows(&contexts, modal);
     let width = rows.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0);
     rows.into_iter()
         .map(|(k, v)| {
@@ -1534,31 +1559,37 @@ fn key_help(keymap: &Keymap) -> Vec<Line<'static>> {
 }
 
 fn draw_help(f: &mut Frame, app: &mut App, main: Rect, page: HelpPage) {
-    let (title, lines): (&str, Vec<Line>) = match page {
-        HelpPage::Keys => (concat!(" yeda ", env!("CARGO_PKG_VERSION"), " · Keys · j/k scroll · / search · q close · :help for the guide "), key_help(&app.keymap)),
+    let l = app.keymap.scheme().labels();
+    let (mut title, lines): (String, Vec<Line>) = match page {
+        HelpPage::Keys => (
+            format!(" yeda {} · Keys · {} scroll · {} search · {} close · :help for the guide ", env!("CARGO_PKG_VERSION"), l.scroll, l.filter, l.close),
+            key_help(&app.keymap),
+        ),
         HelpPage::Guide => {
             let lines = GUIDE
                 .lines()
                 .map(|l| if l.starts_with(' ') || l.is_empty() { Line::from(l) } else { Line::from(l).bold().fg(Color::Cyan) })
                 .collect();
-            (" Guide · j/k Ctrl-d/u scroll · / search · q close ", lines)
+            (format!(" Guide · {} {} scroll · {} search · {} close ", l.scroll, l.half, l.filter, l.close), lines)
         }
         HelpPage::Providers => {
             let lines = yeda_core::llm::PRESETS
                 .lines()
                 .map(|l| if l.starts_with('[') { Line::from(l).bold().fg(Color::Cyan) } else { Line::from(l) })
                 .collect();
-            (" Providers · j/k Ctrl-d/u scroll · / search · q close ", lines)
+            (format!(" Providers · {} {} scroll · {} search · {} close ", l.scroll, l.half, l.filter, l.close), lines)
         }
-        HelpPage::Failed => (if app.report_copied { " Failed · copied to the clipboard · q close " } else { " Failed · q close " }, app.report.iter().map(|l| Line::from(l.as_str())).collect()),
+        HelpPage::Failed => {
+            let copied = if app.report_copied { " · copied to the clipboard" } else { "" };
+            (format!(" Failed{copied} · {} close ", l.close), app.report.iter().map(|l| Line::from(l.as_str())).collect())
+        }
     };
     app.help_lines = lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
     let lines: Vec<Line> = lines.into_iter().enumerate().map(|(i, l)| highlight(l, &app.help_query, app.help_hit == Some(i))).collect();
     let area = main;
     app.help_scroll = app.help_scroll.min((lines.len() as u16).saturating_sub(area.height.saturating_sub(2)));
-    let mut title = title.to_string();
     if app.help_typing || !app.help_query.is_empty() {
-        title = format!(" /{}{} · n/N next/previous · Esc clears ", app.help_query, if app.help_typing { "▏" } else { "" });
+        title = format!(" /{}{} · {} next/previous · Esc clears ", app.help_query, if app.help_typing { "▏" } else { "" }, l.next_prev);
     }
     f.render_widget(Clear, area);
     f.render_widget(Paragraph::new(lines).scroll((app.help_scroll, 0)).block(block(title, true)), area);
@@ -1865,13 +1896,21 @@ fn draw_graph(f: &mut Frame, app: &mut App, area: Rect) {
         _ => 0,
     };
     let mut title = format!("Graph of {} ({} papers)", v.scope, g.nodes.iter().filter(|n| !n.hidden).count());
+    let key = |action| app.keymap.key_for("graph", action);
+    let neighbourhood = key("neighbourhood");
     if v.ego {
-        title += &format!(" · neighbourhood: {} · N: all", shown.len());
+        title += &format!(" · neighbourhood: {} · {neighbourhood}: all", shown.len());
     } else {
-        title += " · N: neighbourhood";
+        title += &format!(" · {neighbourhood}: neighbourhood");
     }
     if total > height {
-        title += &format!(" · rows {}–{} of {} · Ctrl-e/y", v.scroll + 1, (v.scroll + height).min(total), total);
+        let (down, up) = (key("graph-scroll-down"), key("graph-scroll-up"));
+        title += &format!(" · rows {}–{} of {} · ", v.scroll + 1, (v.scroll + height).min(total), total);
+        if down == "ctrl-e" && up == "ctrl-y" {
+            title += "Ctrl-e/y";
+        } else {
+            title += &format!("{down}/{up}");
+        }
     }
     let canvas = Canvas::default()
         .block(block(title, focused))
@@ -1940,10 +1979,10 @@ fn draw_graph(f: &mut Frame, app: &mut App, area: Rect) {
         title.push(if tab == v.tab { span.reversed() } else { span.dim() });
     }
     if !v.marked.is_empty() {
-        title.push(Span::raw(format!(" · {} marked · v mark", v.marked.len())));
+        title.push(Span::raw(format!(" · {} marked · {} mark", v.marked.len(), key("graph-mark"))));
     }
     let order = if v.by_year { "year" } else { "citations" };
-    title.push(Span::raw(format!(" · Tab · by {order} (s) · {} {} ", marker(&g.nodes[v.sel]), node_label(&g.nodes[v.sel]))));
+    title.push(Span::raw(format!(" · {} · by {order} ({}) · {} {} ", key("graph-tab"), key("graph-sort"), marker(&g.nodes[v.sel]), node_label(&g.nodes[v.sel]))));
     // Start at an offset that includes the selection so rendering and hit-testing fit the same items.
     let selected = focused.then_some(v.nbr).filter(|&i| i < heights.len());
     let offset = selected.map_or(0, |i| {

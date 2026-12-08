@@ -224,6 +224,8 @@ THE COMMAND LINE  ( : )
   opens it at the start. In a picker, all three act on the selected item.
   Browsing never changes text. Ctrl-G opens the selected text field in
   $EDITOR in Filter and :setup, except for masked fields.
+  With non-vim keys, arrows, PageDown/PageUp and Home/End browse; Enter
+  opens, Delete clears or removes, Ctrl-F filters, Esc closes and Ctrl-S saves.
 
   While editing a field, use the same text editing keys as above. Typing
   filters the options and highlights the first match, and Enter takes the
@@ -354,7 +356,12 @@ UNDO  ( u, Ctrl-R )
 KEY BINDINGS
 
   Every key runs a command line, and every action is a command, so :down
-  and :annotations work like j and A. Rebind keys in ~/.config/yeda/config.toml:
+  and :annotations work like their bindings.
+
+  Set key_scheme = "non-vim" in config.toml (yeda init asks) to use arrows,
+  Ctrl, Alt and F-keys in the main view, forms and the reader. F1 or :keys
+  lists them. Rebind keys on top of either scheme under [keys.<context>] in
+  ~/.config/yeda/config.toml:
 
     [keys.normal]                 # everywhere
     "F" = "cite ieee"             # any command line, with arguments
@@ -404,6 +411,11 @@ THE READER  ( o, yeda read )
                            sidebar, zC column mode (also a toolbar button)
     ?                      search every keybind and run one with Enter
     q                      close the reader
+
+  With non-vim keys, use F7 for caret mode, arrows to move, Ctrl-F and F3
+  to search, Alt-V/Alt-G/Alt-T/Alt-C for menus, Delete to remove annotations,
+  F2 to edit comments, Ctrl-T for tags and F1 for help; the reader's KEYS.md
+  lists both schemes.
 
   Column mode is for two-column papers: each column fills the window's
   width and is read a screen at a time, left column then right. The

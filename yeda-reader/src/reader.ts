@@ -4,6 +4,7 @@ import { installColumns } from './columns';
 import { installPen, PenReader, settleEink } from './pen';
 import { showTagPrompt } from './tags';
 import { installVim, VimReader } from './vim';
+import type { KeyScheme } from './vim';
 
 type Reader = VimReader & PenReader & {
 	setAnnotations(annotations: Annotation[]): void;
@@ -18,6 +19,7 @@ declare global {
 interface Launch {
 	title: string;
 	page: number | null;
+	keys: KeyScheme;
 }
 
 const noop = () => {};
@@ -49,10 +51,10 @@ export function reportError(action: string) {
 export async function openReader(onClose: () => void = noop): Promise<boolean> {
 	let reader: Reader | undefined;
 	let toggleColumns = noop;
-	const hookVimIntoView = installVim(() => reader, () => toggleColumns(), onClose);
-	const store = new AnnotationStore();
 	const launch = await invoke<Launch | null>('launch');
 	if (!launch) return false;
+	const hookVimIntoView = installVim(() => reader, () => toggleColumns(), onClose, launch.keys);
+	const store = new AnnotationStore();
 	const buf = new Uint8Array(await invoke<ArrayBuffer>('read_pdf'));
 	const [annotations, critic] = await Promise.all([
 		store.load().catch((e) => {
