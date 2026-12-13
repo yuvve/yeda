@@ -266,7 +266,7 @@ impl LlmDefaults {
 }
 
 /// The keys of the device config; `storage` may also be in `yeda.toml`.
-const DEVICE_KEYS: [&str; 5] = ["library", "reader", "keys", "key_scheme", "storage"];
+const DEVICE_KEYS: [&str; 6] = ["library", "reader", "default_key_scheme", "vim_keys", "non_vim_keys", "storage"];
 
 pub const STATUSES: [&str; 5] = ["New", "To Read", "In Progress", "Read", "Not Reading"];
 
@@ -881,7 +881,7 @@ mod tests {
     fn keys_belong_to_one_file() {
         assert!(Library::parse(Some("reader = \"zathura\"\n"), None, [], None).is_err());
         assert!(Library::parse(None, Some("[llm_defaults]\ndefault = \"claude\"\n"), [], None).is_err());
-        let lib = Library::parse(Some("[llm_defaults]\ndefault = \"claude\"\n"), Some("library = \"~/l\"\nreader = \"zathura\"\n[keys.normal]\nx = \"\"\n"), [], None).unwrap();
+        let lib = Library::parse(Some("[llm_defaults]\ndefault = \"claude\"\n"), Some("library = \"~/l\"\nreader = \"zathura\"\n[vim_keys.normal]\nx = \"\"\n"), [], None).unwrap();
         assert_eq!(lib.reader.as_deref(), Some("zathura"));
     }
 
@@ -926,11 +926,16 @@ mod tests {
     }
 
     #[test]
-    fn key_scheme_is_device_only() {
-        let keys = "key_scheme = \"non-vim\"";
-        assert!(Library::parse(None, Some(keys), [], None).is_ok());
-        let err = Library::parse(Some(keys), None, [], None).unwrap_err();
-        assert_eq!(err.to_string(), "yeda.toml: `key_scheme` belongs in the device config (~/.config/yeda/config.toml)");
+    fn key_settings_are_device_only() {
+        for (key, text) in [
+            ("default_key_scheme", "default_key_scheme = \"non-vim\""),
+            ("vim_keys", "[vim_keys.normal]\nx = \"\""),
+            ("non_vim_keys", "[non_vim_keys.normal]\nF2 = \"\""),
+        ] {
+            assert!(Library::parse(None, Some(text), [], None).is_ok());
+            let err = Library::parse(Some(text), None, [], None).unwrap_err();
+            assert_eq!(err.to_string(), format!("yeda.toml: `{key}` belongs in the device config (~/.config/yeda/config.toml)"));
+        }
     }
 
     #[test]

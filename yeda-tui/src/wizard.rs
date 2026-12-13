@@ -58,7 +58,7 @@ enum F {
 }
 
 const FIELDS: [(F, &str, &str); 12] = [
-    (F::Keys, "Keys", "vim keys (j/k, dd, :), or non-vim keys (arrows, Delete, Ctrl, Alt and F-keys); key_scheme in config.toml"),
+    (F::Keys, "Keys", "startup keys: vim (j/k, dd, :) or non-vim (arrows, Delete, Ctrl, Alt and F-keys); default_key_scheme in config.toml"),
     (F::Start, "Start", "import a Zotero library, or start an empty one"),
     (F::Zotero, "Zotero", "Zotero's data folder, the one holding zotero.sqlite; Zotero is only read"),
     (F::Library, "Library", "the new library's folder: created if missing; an existing yeda library gets what it lacks"),

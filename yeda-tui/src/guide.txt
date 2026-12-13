@@ -358,22 +358,25 @@ KEY BINDINGS
   Every key runs a command line, and every action is a command, so :down
   and :annotations work like their bindings.
 
-  Set key_scheme = "non-vim" in config.toml (yeda init asks) to use arrows,
-  Ctrl, Alt and F-keys in the main view, forms and the reader. F1 or :keys
-  lists them. Rebind keys on top of either scheme under [keys.<context>] in
-  ~/.config/yeda/config.toml:
+  Set default_key_scheme to "vim" or "non-vim" in ~/.config/yeda/config.toml
+  to choose startup keys (yeda init asks). F12 or :toggle-keys switches
+  for this TUI session without saving. :keys lists the active bindings
+  and modal keys. Open the command line with : in vim or Ctrl-P in non-vim.
 
-    [keys.normal]                 # everywhere
-    "F" = "cite ieee"             # any command line, with arguments
-    "ctrl-g" = "fetch"
-    "x" = ""                      # unbinds x
-    [keys.graph]                  # in the graph column, before normal
+  Override either scheme independently in the same file:
+
+    [vim_keys.normal]             # everywhere
+    "F" = "cite ieee"              # any command line, with arguments
+    "x" = ""                      # unbinds x in this table
+    [vim_keys.graph]               # in the graph column, before normal
     "J" = "graph-scroll-down"
+    [non_vim_keys.normal]
+    "F6" = "cite ieee"
 
-  Contexts: normal, library, graph, table, annotations. Keys are written as
-  typed (j, G, ?, :), with ctrl- and alt- prefixes, or by name: Enter, Esc,
-  Tab, Backspace, Space, Up, Down, Left, Right, Home, End, PageUp, PageDown,
-  F1.
+  Contexts: normal, library, graph, cluster, table, annotations. Keys are
+  written as typed (j, G, ?, :), with ctrl- and alt- prefixes, or by name:
+  Enter, Esc, Tab, Backspace, Space, Up, Down, Left, Right, Home, End,
+  PageUp, PageDown, F1.
   Space separates the keys of a sequence: "g g". :keys lists every binding
   in effect and every action.
 

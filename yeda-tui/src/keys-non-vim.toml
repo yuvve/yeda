@@ -1,5 +1,5 @@
-# The non-vim key bindings, used with key_scheme = "non-vim". Override or add any of them under
-# [keys.<context>] in ~/.config/yeda/config.toml; "" unbinds a key. A binding is a command line, as typed after ':'.
+# The built-in non-vim key bindings. Override them under [non_vim_keys.<context>] in
+# ~/.config/yeda/config.toml; "" unbinds a key. A binding is a command line, as typed after ':'.
 # The library, graph, cluster, table and annotations contexts take precedence over normal in their column.
 
 [keys.normal]
@@ -40,6 +40,7 @@
 "ctrl-d" = "duplicate"
 "ctrl-p" = "command"
 "F1" = "keys"
+"F12" = "toggle-keys"
 "ctrl-q" = "close-or-quit"
 "alt-Down" = "graph-scroll-down"
 "alt-Up" = "graph-scroll-up"

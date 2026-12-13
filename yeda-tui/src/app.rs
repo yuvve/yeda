@@ -3429,6 +3429,11 @@ impl App {
                 ("help", args) if args.trim() == "providers" => self.open_help(HelpPage::Providers),
                 ("help", _) => self.open_help(HelpPage::Guide),
                 ("keys", _) => self.open_help(HelpPage::Keys),
+                ("toggle-keys", "") => {
+                    self.pending.clear();
+                    self.pending_d = false;
+                    self.status = format!("keys: {}", self.keymap.toggle_scheme().name());
+                }
                 ("secrets", _) => self.open_secrets(),
                 ("envvars", _) => self.open_envvars(),
                 ("do", args) => {
@@ -5910,7 +5915,7 @@ pub(crate) mod tests {
         use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
 
         let mut app = plain_app();
-        app.keymap = super::Keymap::load(Some("key_scheme = \"non-vim\"")).unwrap();
+        app.keymap = super::Keymap::load(Some("default_key_scheme = \"non-vim\"")).unwrap();
         app.on_key(KeyCode::F(1).into());
         app.help_lines = ["match one", "unrelated", "match two", "match three"].map(String::from).to_vec();
         app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
@@ -5925,6 +5930,31 @@ pub(crate) mod tests {
         assert_eq!(app.help_hit, Some(2));
         app.on_key(KeyCode::F(3).into());
         assert_eq!(app.help_hit, Some(3));
+    }
+
+    #[test]
+    fn toggles_keys_by_binding_and_command_without_losing_marks() {
+        use super::{Mode, Prompt};
+        use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
+
+        let mut app = plain_app();
+        app.on_key(KeyCode::Char('v').into());
+        let marked = app.marked.clone();
+        assert!(!marked.is_empty());
+        app.on_key(KeyCode::F(12).into());
+        assert_eq!(app.status, "keys: non-vim");
+        app.on_key(KeyCode::Char('v').into());
+        assert_eq!(app.marked, marked);
+        app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert!(app.mode == Mode::Prompt(Prompt::Command));
+        for ch in "toggle-keys".chars() {
+            app.on_key(KeyCode::Char(ch).into());
+        }
+        app.on_key(KeyCode::Enter.into());
+        assert_eq!(app.status, "keys: vim");
+        assert_eq!(app.marked, marked);
+        app.on_key(KeyCode::Char('v').into());
+        assert!(app.marked.is_empty());
     }
 
     #[test]
@@ -6716,7 +6746,7 @@ path = "papers"
 
     #[test]
     fn non_vim_keys_delete_setup_entries_with_delete_and_enter() {
-        setup_picker_delete_contract(Some("key_scheme = \"non-vim\""), &[KeyCode::Delete], KeyCode::Enter, "Enter");
+        setup_picker_delete_contract(Some("default_key_scheme = \"non-vim\""), &[KeyCode::Delete], KeyCode::Enter, "Enter");
     }
 
     fn setup_picker_delete_contract(device: Option<&str>, delete: &[ratatui::crossterm::event::KeyCode], confirm: ratatui::crossterm::event::KeyCode, yes: &str) {

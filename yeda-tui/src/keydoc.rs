@@ -110,6 +110,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     (":cite [format]", "copy the selected or marked references: bibtex, ident (DOI, arXiv ID, ISBN or URL), a style (ieee, apa, …) or a .csl file"),
     (":fetch [storage]", "find and attach PDFs for the selected or marked references (:help explains it)"),
     (":keys", "this list"),
+    (":toggle-keys", "switch between vim and non-vim keys for this session without changing the saved default"),
     (":help", "guide: search syntax (AND, OR, NOT, fields), filters, saved searches"),
     (":help providers", "every provider preset as config, to pick or copy into yeda.toml"),
     (":failed", "what the last add or fetch could not get, with the reasons"),
@@ -182,7 +183,7 @@ pub const NOTES: &[(&str, &str)] = &[
     ("mouse", "a click selects and focuses; the wheel moves the selection, or scrolls the graph"),
     ("narrow", "below 120 columns the right column is hidden, below 80 the library column too"),
     ("--name value", "an option, anywhere in a command (also --name=value; put a value with spaces in \"double quotes\"); -- ends options, so the rest is text"),
-    ("keys", "key_scheme = \"vim\" or \"non-vim\" in ~/.config/yeda/config.toml picks the scheme; change single keys under [keys.<context>] (:help shows how)"),
+    ("keys", "default_key_scheme in ~/.config/yeda/config.toml picks the startup scheme; override bindings under [vim_keys.<context>] or [non_vim_keys.<context>] (:help shows how)"),
 ];
 
 /// The description of a bound command line, from the action or command it names.

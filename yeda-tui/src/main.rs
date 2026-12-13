@@ -101,7 +101,7 @@ enum Shell {
 fn init() -> Result<()> {
     let config = ensure_config()?;
     let text = config.as_deref().map(yeda_fs::read_optional).transpose()?.flatten();
-    let scheme = keys::scheme(text.as_deref())?;
+    let scheme = keys::default_scheme(text.as_deref())?;
     let mut term = ratatui::init();
     execute!(std::io::stdout(), event::EnableBracketedPaste)?;
     let answers = wizard::run(&mut term, "~/yeda", scheme);
@@ -156,7 +156,7 @@ fn init() -> Result<()> {
         }
     }
     git_init(dir, a.git_remote.as_deref());
-    set_device_value(config.as_deref(), "key_scheme", a.keys.name())?;
+    set_device_value(config.as_deref(), keys::DEFAULT_SCHEME_KEY, a.keys.name())?;
     if a.make_default {
         let home = dirs::home_dir();
         let shown = match home.as_deref().and_then(|h| dir.strip_prefix(h).ok()) {
@@ -218,8 +218,8 @@ const CONFIG_TEMPLATE: &str = r#"# Settings for this device. Everything else goe
 # The library yeda opens when given no folder and not started inside one.
 # library = "~/papers"
 
-# Keys: "vim", or "non-vim" for arrows, Ctrl, Alt and F-keys. yeda init asks.
-# key_scheme = "vim"
+# Startup keys: "vim" or "non-vim". yeda init asks; F12 switches for this session.
+# default_key_scheme = "vim"
 
 # The PDF reader: "default" is yeda's own. Another command is run as <command> <pdf>
 # --annotations <dir>, and yeda sees only the annotations it saves in the PDF (x extracts them).
@@ -230,9 +230,13 @@ const CONFIG_TEMPLATE: &str = r#"# Settings for this device. Everything else goe
 # kind = "local"
 # path = "~/Zotero/storage"
 
-# Key bindings override the chosen scheme per context (normal, library, graph, cluster, table, annotations); "" unbinds a key.
-# [keys.normal]
+# TUI overrides per scheme and context (normal, library, graph, cluster, table, annotations).
+# A binding runs a command without the leading colon; "" unbinds it.
+# [vim_keys.normal]
 # "ctrl-d" = "half-down"
+#
+# [non_vim_keys.normal]
+# "F6" = "half-down"
 "#;
 
 /// `arg` if given; else the current folder if it is a library; else `library` from config.toml; else the current folder.
@@ -326,7 +330,7 @@ fn main() -> Result<()> {
         Some(Action::Read(mut args)) => {
             if device_read_keys {
                 let config = device_config_path().as_deref().map(yeda_fs::read_optional).transpose()?.flatten();
-                args.keys = match keys::scheme(config.as_deref())? {
+                args.keys = match keys::default_scheme(config.as_deref())? {
                     keys::Scheme::Vim => yeda_reader_lib::KeyScheme::Vim,
                     keys::Scheme::NonVim => yeda_reader_lib::KeyScheme::NonVim,
                 };
