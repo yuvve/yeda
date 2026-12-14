@@ -80,6 +80,45 @@ pub fn compose(fields: &[(String, String)], free: &str) -> String {
         .join(" ")
 }
 
+/// One value per `FILTER_FIELDS` entry, the remaining field terms (including repeats), and free text.
+#[derive(Debug, PartialEq)]
+pub struct FormQuery {
+    pub values: Vec<String>,
+    pub other: Vec<(String, String)>,
+    pub free: String,
+}
+
+pub fn form_query(q: &str) -> FormQuery {
+    let q = parse(q);
+    let mut values = vec![String::new(); FILTER_FIELDS.len()];
+    let mut other = Vec::new();
+    for (name, value) in q.fields {
+        let canonical = match name.as_str() {
+            "authors" => "author",
+            "collection" => "coll",
+            n => n,
+        };
+        match FILTER_FIELDS.iter().position(|(f, _)| *f == canonical) {
+            Some(i) if values[i].is_empty() && !value.is_empty() => values[i] = value,
+            _ => other.push((name, value)),
+        }
+    }
+    FormQuery { values, other, free: q.free.replace("\\ ", " ") }
+}
+
+pub fn compose_form(values: &[String], other: &[(String, String)], free: &str) -> String {
+    let mut fields = Vec::with_capacity(FILTER_FIELDS.len().min(values.len()) + other.len());
+    // A repeat must not take over the editable field the next time the form opens.
+    for ((name, _), value) in FILTER_FIELDS.iter().zip(values) {
+        let value = value.trim();
+        if !value.is_empty() {
+            fields.push((name.to_string(), value.to_string()));
+        }
+    }
+    fields.extend_from_slice(other);
+    compose(&fields, free)
+}
+
 /// Splits on spaces that aren't escaped as `\\ ` (quoted phrases are escaped by `parse`).
 fn words(free: &str) -> Vec<&str> {
     let mut out = Vec::new();
@@ -356,6 +395,16 @@ mod tests {
         let q = parse(r#"status:"To Read" status:"" "big cat" author:"#);
         assert_eq!(q.fields, vec![("status".into(), "To Read".into()), ("status".into(), "".into())]);
         assert_eq!(q.free, r"big\ cat");
+    }
+
+    #[test]
+    fn form_query_keeps_repeats_and_maps_aliases() {
+        let form = form_query("authors:smith tag:a tag:b x");
+        assert_eq!(form.values[0], "smith");
+        assert_eq!(form.values[3], "a");
+        assert_eq!(form.other, [("tag".into(), "b".into())]);
+        assert_eq!(form.free, "x");
+        assert_eq!(form_query(&compose_form(&form.values, &form.other, &form.free)), form);
     }
 
     #[test]
