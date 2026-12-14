@@ -177,7 +177,7 @@ impl DiscoverForm {
             Nav::Close => return Outcome::Close,
             Nav::Save => return Outcome::Search { fresh: false },
             Nav::Other if (scheme == Scheme::Vim && k.code == KeyCode::Char('!') && !k.modifiers.contains(KeyModifiers::CONTROL))
-                || (scheme == Scheme::NonVim && k.code == KeyCode::F(5)) => {
+                || (scheme == Scheme::Arrows && k.code == KeyCode::F(5)) => {
                 return Outcome::Search { fresh: true };
             }
             Nav::Open { at_start } => self.open_field(lib, at_start),

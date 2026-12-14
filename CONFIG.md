@@ -38,7 +38,7 @@ box = { kind = "dropbox", folder = "pdfs" }
 ```
 
 Each device can set its own folders under `[storage]`, in `~/.config/yeda/config.toml` on the desktop or `settings.toml` on Android.
-On the desktop, set the top-level `default_key_scheme` to `"vim"` (the default) or `"non-vim"` in the same file. `yeda init` asks for this choice. Override TUI bindings separately under `[vim_keys.<context>]` and `[non_vim_keys.<context>]`; `:help` lists the contexts and examples. F12 or `:toggle-keys` switches the running TUI without changing the saved default.
+On the desktop, set the top-level `default_key_scheme` to `"vim"` (the default) or `"arrows"` in the same file. `yeda init` asks for this choice. Override TUI bindings separately under `[vim_keys.<context>]` and `[arrows_keys.<context>]`; `:help` lists the contexts and examples. F12 or `:toggle-keys` switches the running TUI without changing the saved default.
 
 ## Fetching PDFs
 

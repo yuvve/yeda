@@ -1546,7 +1546,7 @@ fn key_help(keymap: &Keymap) -> Vec<Line<'static>> {
         .collect();
     let modal = match keymap.scheme() {
         Scheme::Vim => keydoc::MODAL_KEYS,
-        Scheme::NonVim => keydoc::MODAL_KEYS_NON_VIM,
+        Scheme::Arrows => keydoc::MODAL_KEYS_ARROWS,
     };
     let rows = keydoc::rows(&contexts, modal);
     let width = rows.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0);

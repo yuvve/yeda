@@ -9,9 +9,9 @@ export function keyLabel(key: string): string {
 }
 
 function keysOf(binding: Binding, scheme: KeyScheme): string {
-	if (scheme === 'non-vim') {
-		if (!binding.nonVim) return '';
-		return binding.label ?? binding.nonVim.map(shortcut =>
+	if (scheme === 'arrows') {
+		if (!binding.arrows) return '';
+		return binding.label ?? binding.arrows.map(shortcut =>
 			shortcut.split(' ').map(keyLabel).join(' ')).join(' / ');
 	}
 	if (binding.label) return binding.label;

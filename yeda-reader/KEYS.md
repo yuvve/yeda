@@ -2,7 +2,7 @@
 
 Generated from `src/vim.ts`; do not edit.
 
-| Vim | Non-vim | Does |
+| Vim | Arrows | Does |
 | --- | --- | --- |
 | `v` | `F7` | Caret mode; again: select from the caret (visual); again: back to the caret |
 | `h` | `ArrowLeft` | Caret: previous character |

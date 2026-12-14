@@ -2322,7 +2322,7 @@ impl App {
             Nav::Open { at_start } => self.open_web_search_field(at_start),
             Nav::Save => self.save_web_search(),
             Nav::Other if (scheme == Scheme::Vim && k.code == KeyCode::Char('e') && k.modifiers.is_empty())
-                || (scheme == Scheme::NonVim && k.code == KeyCode::F(2)) => {
+                || (scheme == Scheme::Arrows && k.code == KeyCode::F(2)) => {
                 let provider = match form.selected() {
                     Some(crate::websearch::Row::Provider(p)) => p,
                     _ => return,
@@ -2504,7 +2504,7 @@ impl App {
             }
             Nav::Other if picker.kind == setup::Kind::Storage
                 && ((scheme == Scheme::Vim && !ctrl && k.code == KeyCode::Char('*'))
-                    || (scheme == Scheme::NonVim && k.code == KeyCode::Char('d') && k.modifiers == KeyModifiers::ALT)) => self.make_default(),
+                    || (scheme == Scheme::Arrows && k.code == KeyCode::Char('d') && k.modifiers == KeyModifiers::ALT)) => self.make_default(),
             Nav::Delete => {
                 let Some(option) = picker.options.get(picker.sel) else { return };
                 self.status = format!("Delete {} '{}'? {}", setup::kind_name(picker.kind), option.name, scheme.labels().yes_no);
@@ -4149,7 +4149,7 @@ impl App {
             }
             Nav::Other if k.code == KeyCode::Char('o') && match scheme {
                 Scheme::Vim => !k.modifiers.contains(KeyModifiers::CONTROL),
-                Scheme::NonVim => k.modifiers == KeyModifiers::CONTROL,
+                Scheme::Arrows => k.modifiers == KeyModifiers::CONTROL,
             } => {
                 if let Some(id) = self.found.get(self.found_sel).and_then(Candidate::id) {
                     let url = if id.starts_with("10.") { format!("https://doi.org/{id}") } else { id };
@@ -5911,11 +5911,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn non_vim_help_f3_and_f4_cycle_search_matches() {
+    fn arrows_help_f3_and_f4_cycle_search_matches() {
         use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
 
         let mut app = plain_app();
-        app.keymap = super::Keymap::load(Some("default_key_scheme = \"non-vim\"")).unwrap();
+        app.keymap = super::Keymap::load(Some("default_key_scheme = \"arrows\"")).unwrap();
         app.on_key(KeyCode::F(1).into());
         app.help_lines = ["match one", "unrelated", "match two", "match three"].map(String::from).to_vec();
         app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
@@ -5942,7 +5942,7 @@ pub(crate) mod tests {
         let marked = app.marked.clone();
         assert!(!marked.is_empty());
         app.on_key(KeyCode::F(12).into());
-        assert_eq!(app.status, "keys: non-vim");
+        assert_eq!(app.status, "keys: arrows");
         app.on_key(KeyCode::Char('v').into());
         assert_eq!(app.marked, marked);
         app.on_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
@@ -6745,8 +6745,8 @@ path = "papers"
     }
 
     #[test]
-    fn non_vim_keys_delete_setup_entries_with_delete_and_enter() {
-        setup_picker_delete_contract(Some("default_key_scheme = \"non-vim\""), &[KeyCode::Delete], KeyCode::Enter, "Enter");
+    fn arrows_keys_delete_setup_entries_with_delete_and_enter() {
+        setup_picker_delete_contract(Some("default_key_scheme = \"arrows\""), &[KeyCode::Delete], KeyCode::Enter, "Enter");
     }
 
     fn setup_picker_delete_contract(device: Option<&str>, delete: &[ratatui::crossterm::event::KeyCode], confirm: ratatui::crossterm::event::KeyCode, yes: &str) {

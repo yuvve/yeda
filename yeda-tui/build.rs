@@ -6,7 +6,7 @@ const CONTEXTS: [&str; 6] = ["normal", "library", "graph", "cluster", "table", "
 fn main() {
     println!("cargo:rerun-if-changed=src/keydoc.rs");
     println!("cargo:rerun-if-changed=src/keys.toml");
-    println!("cargo:rerun-if-changed=src/keys-non-vim.toml");
+    println!("cargo:rerun-if-changed=src/keys-arrows.toml");
     write_keys(
         "KEYS.md",
         "Keys and commands",
@@ -14,10 +14,10 @@ fn main() {
         keydoc::MODAL_KEYS,
     );
     write_keys(
-        "KEYS-non-vim.md",
-        "Non-vim keys and commands",
-        include_str!("src/keys-non-vim.toml"),
-        keydoc::MODAL_KEYS_NON_VIM,
+        "KEYS-arrows.md",
+        "Arrows keys and commands",
+        include_str!("src/keys-arrows.toml"),
+        keydoc::MODAL_KEYS_ARROWS,
     );
 }
 

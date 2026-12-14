@@ -2,15 +2,15 @@
 
 Part of [yeda](https://github.com/yuvve/yeda), and not meant to be used on its own: install yeda with `cargo install yeda`, which runs this reader as `yeda read`.
 
-A desktop PDF reader and annotator with vim or non-vim keys, built on Tauri v2 and a fork of [zotero/reader](https://github.com/zotero/reader). The fork is a submodule at `reader/`.
+A desktop PDF reader and annotator with Vim or Arrows keys, built on Tauri v2 and a fork of [zotero/reader](https://github.com/zotero/reader). The fork is a submodule at `reader/`.
 
 ```sh
-yeda read <file.pdf> [--annotations <dir>] [--page N] [--keys vim|non-vim]
+yeda read <file.pdf> [--annotations <dir>] [--page N] [--keys vim|arrows]
 ```
 
 Annotations are stored in `<dir>/annotations.toml`, merged by `id`. Image and ink annotations also get a PNG in `<dir>/img/`. Without `--annotations`, the folder is `<file.pdf>.annotations/`. yeda-tui passes the PDF's `annotations/<citekey>/<pdf id>` of the library.
 
-With vim keys, use `v` for caret and visual selection, the `t` tool menu (`th` highlight, `tu` underline, `tn` note) to annotate, `[` and `]` to move between annotations, and `(` and `)` between sections. A hint menu lists what follows `d`, `g`, `z`, `t` and `C`. `yeda read --keys non-vim` selects non-vim keys explicitly. Without `--keys`, standalone launches use `default_key_scheme` from the device config; launches from the TUI use its active scheme. See [reader keys](KEYS.md) for both schemes.
+With vim keys, use `v` for caret and visual selection, the `t` tool menu (`th` highlight, `tu` underline, `tn` note) to annotate, `[` and `]` to move between annotations, and `(` and `)` between sections. A hint menu lists what follows `d`, `g`, `z`, `t` and `C`. `yeda read --keys arrows` selects arrows keys explicitly. Without `--keys`, standalone launches use `default_key_scheme` from the device config; launches from the TUI use its active scheme. See [reader keys](KEYS.md) for both schemes.
 
 ![Selecting PDF text with the keyboard in visual mode](screenshots/visual-selection.png)
 

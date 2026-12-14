@@ -17,7 +17,7 @@ use yeda_core::annotations;
 pub enum KeyScheme {
     #[default]
     Vim,
-    NonVim,
+    Arrows,
 }
 
 pub struct Doc {
@@ -157,7 +157,7 @@ pub struct ReadArgs {
     /// Page to open at
     #[arg(long, value_name = "N")]
     pub page: Option<u32>,
-    /// Keys: vim or non-vim
+    /// Keys: vim or arrows
     #[arg(long, value_enum, default_value_t = KeyScheme::Vim)]
     pub keys: KeyScheme,
 }
@@ -203,8 +203,8 @@ mod tests {
         assert_eq!(parsed.annotations, Path::new("a/b.pdf.annotations"));
         assert_eq!(parsed.page, Some(3));
         assert_eq!(parsed.keys, KeyScheme::Vim);
-        let parsed = doc(Cli::try_parse_from(["yeda-reader", "b.pdf", "--annotations", "lib/annotations/k", "--keys", "non-vim"]).unwrap().read);
+        let parsed = doc(Cli::try_parse_from(["yeda-reader", "b.pdf", "--annotations", "lib/annotations/k", "--keys", "arrows"]).unwrap().read);
         assert_eq!(parsed.annotations, Path::new("lib/annotations/k"));
-        assert_eq!(parsed.keys, KeyScheme::NonVim);
+        assert_eq!(parsed.keys, KeyScheme::Arrows);
     }
 }

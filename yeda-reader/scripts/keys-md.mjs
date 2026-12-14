@@ -27,12 +27,12 @@ const rows = entries.map((entry) => {
 	const keys = keysOf(entry, 'keys').map(key => key.replace(/^C-/, 'Ctrl-'));
 	const label = string(entry, 'label');
 	const vim = label ?? keys.join(keys.every(k => k.length === 1) ? '' : ' ');
-	const nonVim = keysOf(entry, 'nonVim');
-	const other = nonVim.length ? label ?? nonVim.map(shortcut =>
+	const arrows = keysOf(entry, 'arrows');
+	const other = arrows.length ? label ?? arrows.map(shortcut =>
 		shortcut.split(' ').map(keyLabel).join(' ')).join(' / ') : '';
 	return `| \`${vim}\` | ${other ? `\`${other}\`` : ''} | ${string(entry, 'help')} |`;
 });
 
-const text = `# Reader keys\n\nGenerated from \`src/vim.ts\`; do not edit.\n\n| Vim | Non-vim | Does |\n| --- | --- | --- |\n${rows.join('\n')}\n`;
+const text = `# Reader keys\n\nGenerated from \`src/vim.ts\`; do not edit.\n\n| Vim | Arrows | Does |\n| --- | --- | --- |\n${rows.join('\n')}\n`;
 const target = new URL('../KEYS.md', import.meta.url);
 if (!existsSync(target) || readFileSync(target, 'utf8') !== text) writeFileSync(target, text);

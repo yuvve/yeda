@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 pub const DEFAULTS: &str = include_str!("keys.toml");
-pub const NON_VIM: &str = include_str!("keys-non-vim.toml");
+pub const ARROWS: &str = include_str!("keys-arrows.toml");
 pub const CONTEXTS: [&str; 6] = ["normal", "library", "graph", "cluster", "table", "annotations"];
 pub const DEFAULT_SCHEME_KEY: &str = "default_key_scheme";
 
@@ -10,7 +10,7 @@ pub const DEFAULT_SCHEME_KEY: &str = "default_key_scheme";
 pub enum Scheme {
     #[default]
     Vim,
-    NonVim,
+    Arrows,
 }
 
 pub struct Labels {
@@ -34,7 +34,7 @@ static VIM_LABELS: Labels = Labels {
     edit: "e", default: "*", fresh: "!", next_prev: "n/N", scroll: "j/k", half: "Ctrl-d/u",
 };
 
-static NON_VIM_LABELS: Labels = Labels {
+static ARROWS_LABELS: Labels = Labels {
     yes: "Enter", yes_no: "Enter/Esc", delete: "Delete", filter: "Ctrl-F", close: "Esc", mark: "Space",
     open: "Ctrl-O", edit: "F2", default: "Alt-D", fresh: "F5", next_prev: "F3/F4",
     scroll: "Up/Down", half: "PageDown/PageUp",
@@ -44,14 +44,14 @@ impl Scheme {
     pub fn name(self) -> &'static str {
         match self {
             Self::Vim => "vim",
-            Self::NonVim => "non-vim",
+            Self::Arrows => "arrows",
         }
     }
 
     pub fn labels(self) -> &'static Labels {
         match self {
             Self::Vim => &VIM_LABELS,
-            Self::NonVim => &NON_VIM_LABELS,
+            Self::Arrows => &ARROWS_LABELS,
         }
     }
 }
@@ -68,8 +68,8 @@ fn scheme_from_config(config: &toml::Table) -> Result<Scheme> {
     let Some(value) = config.get(DEFAULT_SCHEME_KEY) else { return Ok(Scheme::default()) };
     match value.as_str() {
         Some("vim") => Ok(Scheme::Vim),
-        Some("non-vim") => Ok(Scheme::NonVim),
-        _ => anyhow::bail!("{DEFAULT_SCHEME_KEY} in config.toml must be \"vim\" or \"non-vim\""),
+        Some("arrows") => Ok(Scheme::Arrows),
+        _ => anyhow::bail!("{DEFAULT_SCHEME_KEY} in config.toml must be \"vim\" or \"arrows\""),
     }
 }
 
@@ -82,7 +82,7 @@ type Contexts = [Vec<Binding>; CONTEXTS.len()];
 pub struct Keymap {
     scheme: Scheme,
     vim: Contexts,
-    non_vim: Contexts,
+    arrows: Contexts,
 }
 
 pub enum Lookup {
@@ -98,7 +98,7 @@ impl Keymap {
         Ok(Self {
             scheme: scheme_from_config(&config)?,
             vim: Self::load_contexts(DEFAULTS, &config, "vim_keys")?,
-            non_vim: Self::load_contexts(NON_VIM, &config, "non_vim_keys")?,
+            arrows: Self::load_contexts(ARROWS, &config, "arrows_keys")?,
         })
     }
 
@@ -108,8 +108,8 @@ impl Keymap {
 
     pub fn toggle_scheme(&mut self) -> Scheme {
         self.scheme = match self.scheme {
-            Scheme::Vim => Scheme::NonVim,
-            Scheme::NonVim => Scheme::Vim,
+            Scheme::Vim => Scheme::Arrows,
+            Scheme::Arrows => Scheme::Vim,
         };
         self.scheme
     }
@@ -173,7 +173,7 @@ impl Keymap {
         let Some(i) = CONTEXTS.iter().position(|&c| c == context) else { return &[] };
         let contexts = match self.scheme {
             Scheme::Vim => &self.vim,
-            Scheme::NonVim => &self.non_vim,
+            Scheme::Arrows => &self.arrows,
         };
         &contexts[i]
     }
@@ -242,19 +242,19 @@ mod tests {
         assert!(matches!(map.lookup("library", &seq("g")), Lookup::Prefix));
         assert!(matches!(map.lookup("library", &seq("g g")), Lookup::Run(c) if c == "top"));
         assert!(Keymap::load(Some("[vim_keys.nowhere]\n")).is_err());
-        assert!(Keymap::load(Some("[non_vim_keys.nowhere]\n")).is_err());
+        assert!(Keymap::load(Some("[arrows_keys.nowhere]\n")).is_err());
     }
 
     #[test]
     fn live_switch_uses_only_the_active_schemes_overrides() {
         let mut map = Keymap::load(Some(r#"
-default_key_scheme = "non-vim"
+default_key_scheme = "arrows"
 [vim_keys.normal]
 F2 = "open"
-[non_vim_keys.normal]
+[arrows_keys.normal]
 F2 = ""
 "Ctrl-G" = "keys"
-[non_vim_keys.graph]
+[arrows_keys.graph]
 F2 = "neighbourhood"
 "#)).unwrap();
         assert!(matches!(map.lookup("normal", &seq("F2")), Lookup::None));
@@ -272,7 +272,7 @@ F2 = "neighbourhood"
     #[test]
     fn defaults_run_known_commands() {
         let commands: Vec<&str> = crate::app::COMMANDS.iter().filter_map(|(c, _)| c.trim_start_matches(':').split([' ', '[', '!']).next()).collect();
-        for config in [None, Some("default_key_scheme = \"non-vim\"")] {
+        for config in [None, Some("default_key_scheme = \"arrows\"")] {
             let map = Keymap::load(config).unwrap();
             for context in CONTEXTS {
                 for (seq, command) in map.bindings(context) {
@@ -285,18 +285,18 @@ F2 = "neighbourhood"
     }
 
     #[test]
-    fn non_vim_scheme_binds_every_vim_command_without_single_keys() {
+    fn arrows_scheme_binds_every_vim_command_without_single_keys() {
         let vim = Keymap::load(None).unwrap();
-        let non_vim = Keymap::load(Some("default_key_scheme = \"non-vim\"")).unwrap();
+        let arrows = Keymap::load(Some("default_key_scheme = \"arrows\"")).unwrap();
         fn commands(map: &Keymap, context: &str) -> std::collections::BTreeSet<String> {
             map.bindings(context).iter().map(|(_, c)| c.clone()).collect()
         }
         for context in CONTEXTS {
-            assert_eq!(commands(&vim, context), commands(&non_vim, context), "{context}");
-            assert!(non_vim.bindings(context).iter().all(|(seq, _)| seq.iter().all(|k| k.chars().count() > 1)));
+            assert_eq!(commands(&vim, context), commands(&arrows, context), "{context}");
+            assert!(arrows.bindings(context).iter().all(|(seq, _)| seq.iter().all(|k| k.chars().count() > 1)));
         }
-        assert!(matches!(non_vim.lookup("normal", &seq("ctrl-z")), Lookup::Run(c) if c == "undo"));
-        assert!(matches!(non_vim.lookup("normal", &seq("j")), Lookup::None));
+        assert!(matches!(arrows.lookup("normal", &seq("ctrl-z")), Lookup::Run(c) if c == "undo"));
+        assert!(matches!(arrows.lookup("normal", &seq("j")), Lookup::None));
         assert!(Keymap::load(Some("default_key_scheme = \"emacs\"")).is_err());
         assert!(Keymap::load(Some("default_key_scheme = 1")).is_err());
     }

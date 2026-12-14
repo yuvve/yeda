@@ -50,12 +50,12 @@ export interface VimReader extends JumpReader {
 	focusView(): void;
 }
 
-export type KeyScheme = 'vim' | 'non-vim';
+export type KeyScheme = 'vim' | 'arrows';
 
 export interface Binding {
 	keys?: string[];
 	/** Alternative shortcuts; spaces separate strokes except for the Space key itself. */
-	nonVim?: string[];
+	arrows?: string[];
 	label?: string;
 	help: string;
 	/** A few words for the hint menu; `help` is shown when there is none. */
@@ -150,8 +150,8 @@ function setColour(reader: VimReader, color: string) {
  * Must run before the reader is created so its capture listener fires ahead of the reader's own.
  */
 export function installVim(getReader: () => VimReader | undefined, toggleColumns: () => void, close: () => void, scheme: KeyScheme) {
-	const nonVim = scheme === 'non-vim';
-	const hinted = new Set(nonVim ? ['A-v', 'A-g', 'A-t', 'A-c'] : ['d', 'g', 'z', 't', 'C']);
+	const arrows = scheme === 'arrows';
+	const hinted = new Set(arrows ? ['A-v', 'A-g', 'A-t', 'A-c'] : ['d', 'g', 'z', 't', 'C']);
 	let pending: string[] = [];
 	let count = '';
 	let critic: Annotation[] = [];
@@ -257,74 +257,74 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 	};
 
 	const table: Binding[] = [
-		{ keys: ['v'], nonVim: ['F7'], help: 'Caret mode; again: select from the caret (visual); again: back to the caret', run: () => cursor.toggleVisual() },
-		{ keys: ['h'], nonVim: ['ArrowLeft'], help: 'Caret: previous character', run: move('h') },
-		{ keys: ['l'], nonVim: ['ArrowRight'], help: 'Caret: next character', run: move('l') },
-		{ keys: ['j'], nonVim: ['ArrowDown'], help: 'Scroll down; caret: next line', run: move('j', LINE) },
-		{ keys: ['k'], nonVim: ['ArrowUp'], help: 'Scroll up; caret: previous line', run: move('k', -LINE) },
-		{ keys: ['w'], nonVim: ['C-ArrowRight'], help: 'Caret: next word', run: move('w') },
-		{ keys: ['b'], nonVim: ['C-ArrowLeft'], help: 'Caret: word start', run: move('b') },
+		{ keys: ['v'], arrows: ['F7'], help: 'Caret mode; again: select from the caret (visual); again: back to the caret', run: () => cursor.toggleVisual() },
+		{ keys: ['h'], arrows: ['ArrowLeft'], help: 'Caret: previous character', run: move('h') },
+		{ keys: ['l'], arrows: ['ArrowRight'], help: 'Caret: next character', run: move('l') },
+		{ keys: ['j'], arrows: ['ArrowDown'], help: 'Scroll down; caret: next line', run: move('j', LINE) },
+		{ keys: ['k'], arrows: ['ArrowUp'], help: 'Scroll up; caret: previous line', run: move('k', -LINE) },
+		{ keys: ['w'], arrows: ['C-ArrowRight'], help: 'Caret: next word', run: move('w') },
+		{ keys: ['b'], arrows: ['C-ArrowLeft'], help: 'Caret: word start', run: move('b') },
 		{ keys: ['e'], help: 'Caret: word end', run: move('e') },
-		{ keys: ['0'], nonVim: ['Home'], help: 'Caret: line start', run: move('0') },
-		{ keys: ['$'], nonVim: ['End'], help: 'Caret: line end', run: move('$') },
-		{ keys: ['z', 'z'], nonVim: ['A-v z'], hint: 'center on the caret', help: 'Caret: center the view on it', run: () => cursor.center() },
-		{ keys: ['z', 'a'], nonVim: ['A-v a'], hint: 'your annotations', help: 'Hide or show your annotations', status: () => (hiddenUser ? 'hidden' : 'shown'), run: toggleUser },
-		{ keys: ['z', 'c'], nonVim: ['A-v c'], hint: 'the critic\'s annotations', help: 'Hide or show the critic\'s annotations (:critic in yeda)', status: () => (!critic.length ? 'none' : criticShown ? 'shown' : 'hidden'), run: toggleCritic },
-		{ keys: ['z', 'A'], nonVim: ['A-v A'], hint: 'annotations sidebar', help: 'Show or hide the annotations sidebar', status: r => sidebarState(r, 'annotations'), run: r => toggleSidebarView(r, 'annotations') },
-		{ keys: ['z', 'O'], nonVim: ['A-v O'], hint: 'outline sidebar', help: 'Show or hide the outline sidebar', status: r => sidebarState(r, 'outline'), run: r => toggleSidebarView(r, 'outline') },
-		{ keys: ['z', 'C'], nonVim: ['A-v C'], hint: 'column mode', help: 'Column mode', run: () => toggleColumns() },
+		{ keys: ['0'], arrows: ['Home'], help: 'Caret: line start', run: move('0') },
+		{ keys: ['$'], arrows: ['End'], help: 'Caret: line end', run: move('$') },
+		{ keys: ['z', 'z'], arrows: ['A-v z'], hint: 'center on the caret', help: 'Caret: center the view on it', run: () => cursor.center() },
+		{ keys: ['z', 'a'], arrows: ['A-v a'], hint: 'your annotations', help: 'Hide or show your annotations', status: () => (hiddenUser ? 'hidden' : 'shown'), run: toggleUser },
+		{ keys: ['z', 'c'], arrows: ['A-v c'], hint: 'the critic\'s annotations', help: 'Hide or show the critic\'s annotations (:critic in yeda)', status: () => (!critic.length ? 'none' : criticShown ? 'shown' : 'hidden'), run: toggleCritic },
+		{ keys: ['z', 'A'], arrows: ['A-v A'], hint: 'annotations sidebar', help: 'Show or hide the annotations sidebar', status: r => sidebarState(r, 'annotations'), run: r => toggleSidebarView(r, 'annotations') },
+		{ keys: ['z', 'O'], arrows: ['A-v O'], hint: 'outline sidebar', help: 'Show or hide the outline sidebar', status: r => sidebarState(r, 'outline'), run: r => toggleSidebarView(r, 'outline') },
+		{ keys: ['z', 'C'], arrows: ['A-v C'], hint: 'column mode', help: 'Column mode', run: () => toggleColumns() },
 		{ keys: ['C-d'], help: 'Scroll half a page down', run: () => scrollHalf(1) },
 		{ keys: ['C-u'], help: 'Scroll half a page up', run: () => scrollHalf(-1) },
-		{ keys: ['J'], nonVim: ['A-ArrowDown'], help: 'Next page', run: r => r.navigateToNextPage() },
-		{ keys: ['K'], nonVim: ['A-ArrowUp'], help: 'Previous page', run: r => r.navigateToPreviousPage() },
+		{ keys: ['J'], arrows: ['A-ArrowDown'], help: 'Next page', run: r => r.navigateToNextPage() },
+		{ keys: ['K'], arrows: ['A-ArrowUp'], help: 'Previous page', run: r => r.navigateToPreviousPage() },
 		{
 			keys: [' '],
-			nonVim: [' '],
+			arrows: [' '],
 			label: 'Space / Shift-Space',
 			help: 'Next / previous page',
 			run: (r, shift) => (shift ? r.navigateToPreviousPage() : r.navigateToNextPage()),
 		},
-		{ keys: ['g', 'g'], nonVim: ['C-Home'], hint: 'first page', help: 'First page', run: r => r.navigateToFirstPage() },
-		{ keys: ['G'], nonVim: ['C-End'], help: 'Last page', run: r => r.navigateToLastPage() },
+		{ keys: ['g', 'g'], arrows: ['C-Home'], hint: 'first page', help: 'First page', run: r => r.navigateToFirstPage() },
+		{ keys: ['G'], arrows: ['C-End'], help: 'Last page', run: r => r.navigateToLastPage() },
 		{ label: 'NG', help: 'Go to page N' },
-		{ keys: ['/'], nonVim: ['C-f'], help: 'Search', run: r => r.toggleFindPopup({ open: true }) },
-		{ keys: ['n'], nonVim: ['F3'], help: 'Next search result; caret: move there', run: (r, _shift, n) => {
+		{ keys: ['/'], arrows: ['C-f'], help: 'Search', run: r => r.toggleFindPopup({ open: true }) },
+		{ keys: ['n'], arrows: ['F3'], help: 'Next search result; caret: move there', run: (r, _shift, n) => {
 			if (cursor.active()) cursor.searchMove(1, n);
 			else r.findNext();
 		} },
-		{ keys: ['N'], nonVim: ['S-F3'], help: 'Previous search result; caret: move there', run: (r, _shift, n) => {
+		{ keys: ['N'], arrows: ['S-F3'], help: 'Previous search result; caret: move there', run: (r, _shift, n) => {
 			if (cursor.active()) cursor.searchMove(-1, n);
 			else r.findPrevious();
 		} },
-		{ keys: ['+'], nonVim: ['C-=', 'C-+'], help: 'Zoom in', run: r => r.zoomIn() },
-		{ keys: ['-'], nonVim: ['C--'], help: 'Zoom out', run: r => r.zoomOut() },
-		{ keys: ['='], nonVim: ['C-0'], help: 'Reset zoom', run: r => r.zoomReset() },
-		{ keys: ['o'], nonVim: ['Tab'], help: 'Visual: other end of the selection; area: other corner', run: () => {
+		{ keys: ['+'], arrows: ['C-=', 'C-+'], help: 'Zoom in', run: r => r.zoomIn() },
+		{ keys: ['-'], arrows: ['C--'], help: 'Zoom out', run: r => r.zoomOut() },
+		{ keys: ['='], arrows: ['C-0'], help: 'Reset zoom', run: r => r.zoomReset() },
+		{ keys: ['o'], arrows: ['Tab'], help: 'Visual: other end of the selection; area: other corner', run: () => {
 			if (cursor.mode() !== 'visual') return false;
 			cursor.swap();
 		} },
-		{ keys: ['g', 'o'], nonVim: ['A-g o'], hint: 'section (search the outline)', help: 'Jump to a section', run: r => showToc(r) },
-		{ keys: ['g', 'a'], nonVim: ['A-g a'], hint: 'annotation (search them)', help: 'Jump to an annotation', run: r => showAnnotations(r) },
-		{ keys: ['t', 'h'], nonVim: ['A-t h'], hint: 'highlight', help: 'Highlight tool; with a selection, highlight it', status: r => r._state.tool.type === 'highlight', run: r => applyTool(r, 'highlight') },
-		{ keys: ['t', 'u'], nonVim: ['A-t u'], hint: 'underline', help: 'Underline tool; with a selection, underline it', status: r => r._state.tool.type === 'underline', run: r => applyTool(r, 'underline') },
-		{ keys: ['t', 'n'], nonVim: ['A-t n'], hint: 'note', help: 'Note tool; in caret mode, place a note at the caret', status: r => r._state.tool.type === 'note', run: r => applyTool(r, 'note') },
-		{ keys: ['t', 'x'], nonVim: ['A-t x'], hint: 'text box', help: 'Text tool; in caret mode, place a text box at the caret', status: r => r._state.tool.type === 'text', run: r => applyTool(r, 'text') },
-		{ keys: ['t', 'a'], nonVim: ['A-t a'], hint: 'image area', help: 'Image area tool; draws one from the keyboard, starting at the caret in caret mode', status: r => r._state.tool.type === 'image', run: r => applyTool(r, 'image') },
-		{ keys: ['t', 'k'], nonVim: ['A-t k'], hint: 'ink', help: 'Ink tool (mouse or pen)', status: r => r._state.tool.type === 'ink', run: r => applyTool(r, 'ink') },
-		{ keys: ['t', 'e'], nonVim: ['A-t e'], hint: 'eraser', help: 'Eraser tool (mouse or pen)', status: r => r._state.tool.type === 'eraser', run: r => applyTool(r, 'eraser') },
-		{ keys: ['t', 'p'], nonVim: ['A-t p'], hint: 'pointer', help: 'Back to selection', status: r => r._state.tool.type === 'pointer', run: r => applyTool(r, 'pointer') },
-		{ keys: ['C', 'y'], nonVim: ['A-c y'], hint: 'yellow', help: 'Colour yellow for the selected annotations, else for the tools', status: r => currentColour(r) === '#ffd400', run: r => setColour(r, '#ffd400') },
-		{ keys: ['C', 'r'], nonVim: ['A-c r'], hint: 'red', help: 'Colour red', status: r => currentColour(r) === '#ff6666', run: r => setColour(r, '#ff6666') },
-		{ keys: ['C', 'g'], nonVim: ['A-c g'], hint: 'green', help: 'Colour green', status: r => currentColour(r) === '#5fb236', run: r => setColour(r, '#5fb236') },
-		{ keys: ['C', 'b'], nonVim: ['A-c b'], hint: 'blue', help: 'Colour blue', status: r => currentColour(r) === '#2ea8e5', run: r => setColour(r, '#2ea8e5') },
-		{ keys: ['C', 'p'], nonVim: ['A-c p'], hint: 'purple', help: 'Colour purple', status: r => currentColour(r) === '#a28ae5', run: r => setColour(r, '#a28ae5') },
-		{ keys: ['C', 'm'], nonVim: ['A-c m'], hint: 'magenta', help: 'Colour magenta', status: r => currentColour(r) === '#e56eee', run: r => setColour(r, '#e56eee') },
-		{ keys: ['C', 'o'], nonVim: ['A-c o'], hint: 'orange', help: 'Colour orange', status: r => currentColour(r) === '#f19837', run: r => setColour(r, '#f19837') },
-		{ keys: ['C', 'x'], nonVim: ['A-c x'], hint: 'gray', help: 'Colour gray', status: r => currentColour(r) === '#aaaaaa', run: r => setColour(r, '#aaaaaa') },
-		{ keys: ['Enter'], nonVim: ['Enter'], help: 'Area: save the image annotation', run: () => cursor.areaKey('Enter', 1) },
+		{ keys: ['g', 'o'], arrows: ['A-g o'], hint: 'section (search the outline)', help: 'Jump to a section', run: r => showToc(r) },
+		{ keys: ['g', 'a'], arrows: ['A-g a'], hint: 'annotation (search them)', help: 'Jump to an annotation', run: r => showAnnotations(r) },
+		{ keys: ['t', 'h'], arrows: ['A-t h'], hint: 'highlight', help: 'Highlight tool; with a selection, highlight it', status: r => r._state.tool.type === 'highlight', run: r => applyTool(r, 'highlight') },
+		{ keys: ['t', 'u'], arrows: ['A-t u'], hint: 'underline', help: 'Underline tool; with a selection, underline it', status: r => r._state.tool.type === 'underline', run: r => applyTool(r, 'underline') },
+		{ keys: ['t', 'n'], arrows: ['A-t n'], hint: 'note', help: 'Note tool; in caret mode, place a note at the caret', status: r => r._state.tool.type === 'note', run: r => applyTool(r, 'note') },
+		{ keys: ['t', 'x'], arrows: ['A-t x'], hint: 'text box', help: 'Text tool; in caret mode, place a text box at the caret', status: r => r._state.tool.type === 'text', run: r => applyTool(r, 'text') },
+		{ keys: ['t', 'a'], arrows: ['A-t a'], hint: 'image area', help: 'Image area tool; draws one from the keyboard, starting at the caret in caret mode', status: r => r._state.tool.type === 'image', run: r => applyTool(r, 'image') },
+		{ keys: ['t', 'k'], arrows: ['A-t k'], hint: 'ink', help: 'Ink tool (mouse or pen)', status: r => r._state.tool.type === 'ink', run: r => applyTool(r, 'ink') },
+		{ keys: ['t', 'e'], arrows: ['A-t e'], hint: 'eraser', help: 'Eraser tool (mouse or pen)', status: r => r._state.tool.type === 'eraser', run: r => applyTool(r, 'eraser') },
+		{ keys: ['t', 'p'], arrows: ['A-t p'], hint: 'pointer', help: 'Back to selection', status: r => r._state.tool.type === 'pointer', run: r => applyTool(r, 'pointer') },
+		{ keys: ['C', 'y'], arrows: ['A-c y'], hint: 'yellow', help: 'Colour yellow for the selected annotations, else for the tools', status: r => currentColour(r) === '#ffd400', run: r => setColour(r, '#ffd400') },
+		{ keys: ['C', 'r'], arrows: ['A-c r'], hint: 'red', help: 'Colour red', status: r => currentColour(r) === '#ff6666', run: r => setColour(r, '#ff6666') },
+		{ keys: ['C', 'g'], arrows: ['A-c g'], hint: 'green', help: 'Colour green', status: r => currentColour(r) === '#5fb236', run: r => setColour(r, '#5fb236') },
+		{ keys: ['C', 'b'], arrows: ['A-c b'], hint: 'blue', help: 'Colour blue', status: r => currentColour(r) === '#2ea8e5', run: r => setColour(r, '#2ea8e5') },
+		{ keys: ['C', 'p'], arrows: ['A-c p'], hint: 'purple', help: 'Colour purple', status: r => currentColour(r) === '#a28ae5', run: r => setColour(r, '#a28ae5') },
+		{ keys: ['C', 'm'], arrows: ['A-c m'], hint: 'magenta', help: 'Colour magenta', status: r => currentColour(r) === '#e56eee', run: r => setColour(r, '#e56eee') },
+		{ keys: ['C', 'o'], arrows: ['A-c o'], hint: 'orange', help: 'Colour orange', status: r => currentColour(r) === '#f19837', run: r => setColour(r, '#f19837') },
+		{ keys: ['C', 'x'], arrows: ['A-c x'], hint: 'gray', help: 'Colour gray', status: r => currentColour(r) === '#aaaaaa', run: r => setColour(r, '#aaaaaa') },
+		{ keys: ['Enter'], arrows: ['Enter'], help: 'Area: save the image annotation', run: () => cursor.areaKey('Enter', 1) },
 		{
 			keys: ['Escape'],
-			nonVim: ['Escape'],
+			arrows: ['Escape'],
 			help: 'Leave area, visual or caret mode, else back to selection',
 			// The reader also handles Escape, e.g. to clear the selection.
 			run: (r) => {
@@ -334,17 +334,17 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 			},
 		},
 		// The generated key table treats a literal closing bracket as the end of the key array.
-		{ keys: ['\u005d'], nonVim: ['F8'], help: 'Select the next annotation', run: r => selectAnnotation(r, 1) },
-		{ keys: ['['], nonVim: ['S-F8'], help: 'Select the previous annotation', run: r => selectAnnotation(r, -1) },
-		{ keys: [')'], nonVim: ['F6'], help: 'Jump to the next section', run: r => sectionStep(r, 1) },
-		{ keys: ['('], nonVim: ['S-F6'], help: 'Jump to the previous section', run: r => sectionStep(r, -1) },
-		{ keys: ['d', 'd'], nonVim: ['Delete'], hint: 'delete the selected annotation', help: 'Delete the selected annotation', run: r => r.deleteAnnotations(r._state.selectedAnnotationIDs) },
-		{ keys: ['c'], nonVim: ['F2'], help: 'Edit the selected annotation\'s comment', run: r => editComment(r) },
-		{ keys: ['T'], nonVim: ['C-t'], help: 'Edit the selected annotation\'s tags', run: r => {
+		{ keys: ['\u005d'], arrows: ['F8'], help: 'Select the next annotation', run: r => selectAnnotation(r, 1) },
+		{ keys: ['['], arrows: ['S-F8'], help: 'Select the previous annotation', run: r => selectAnnotation(r, -1) },
+		{ keys: [')'], arrows: ['F6'], help: 'Jump to the next section', run: r => sectionStep(r, 1) },
+		{ keys: ['('], arrows: ['S-F6'], help: 'Jump to the previous section', run: r => sectionStep(r, -1) },
+		{ keys: ['d', 'd'], arrows: ['Delete'], hint: 'delete the selected annotation', help: 'Delete the selected annotation', run: r => r.deleteAnnotations(r._state.selectedAnnotationIDs) },
+		{ keys: ['c'], arrows: ['F2'], help: 'Edit the selected annotation\'s comment', run: r => editComment(r) },
+		{ keys: ['T'], arrows: ['C-t'], help: 'Edit the selected annotation\'s tags', run: r => {
 			const ids = r._state.selectedAnnotationIDs;
 			if (ids.length === 1 && !r._state.readOnly) showTagPrompt(r, ids[0]);
 		} },
-		{ keys: ['y'], nonVim: ['C-c'], help: 'Copy the selected text', run: r => {
+		{ keys: ['y'], arrows: ['C-c'], help: 'Copy the selected text', run: r => {
 			if (!cursor.active()) r.copy();
 			else cursor.afterMotion(() => {
 				if (cursor.mode() !== 'visual') return;
@@ -353,14 +353,14 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 				if (text) void navigator.clipboard.writeText(text).catch(console.error);
 			});
 		} },
-		{ keys: ['?'], nonVim: ['F1'], help: 'Show this help', run: r => showHelp(r, table, scheme) },
-		{ keys: ['q'], nonVim: ['C-q'], help: 'Close the reader', run: () => close() },
+		{ keys: ['?'], arrows: ['F1'], help: 'Show this help', run: r => showHelp(r, table, scheme) },
+		{ keys: ['q'], arrows: ['C-q'], help: 'Close the reader', run: () => close() },
 	];
 
 	/** Returns true when the key was consumed. */
 	const handle = (event: KeyboardEvent): boolean => {
 		const reader = getReader();
-		if (!reader || event.metaKey || (!nonVim && event.altKey)) return false;
+		if (!reader || event.metaKey || (!arrows && event.altKey)) return false;
 		if (isTextInput(event.target)) {
 			// Leave the search box after running the search so result keys reach the keymap.
 			if (event.key === 'Enter' && !event.shiftKey && (event.target as Element).closest('.find-popup')) {
@@ -371,24 +371,24 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 		// A lone modifier must not reset a pending count or sequence, e.g. Shift before the `G` in `3G`.
 		if (['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return false;
 		const key = (event.ctrlKey ? 'C-' : '')
-			+ (nonVim && event.altKey ? 'A-' : '')
-			+ (nonVim && event.shiftKey && event.key.length > 1 ? 'S-' : '')
+			+ (arrows && event.altKey ? 'A-' : '')
+			+ (arrows && event.shiftKey && event.key.length > 1 ? 'S-' : '')
 			+ event.key;
 
-		if (!nonVim && /^[0-9]$/.test(key) && !pending.length && (count || key !== '0')) {
+		if (!arrows && /^[0-9]$/.test(key) && !pending.length && (count || key !== '0')) {
 			count += key;
 			return true;
 		}
-		const n = nonVim ? 0 : Number(count);
+		const n = arrows ? 0 : Number(count);
 		count = '';
 		hideHints();
 		const seq = [...pending, key];
 		pending = [];
 		if (cursor.mode() === 'area') {
-			const area = nonVim ? AREA_KEYS[key] : key;
+			const area = arrows ? AREA_KEYS[key] : key;
 			if (area && cursor.areaKey(area, n || 1)) return true;
 		}
-		if (!nonVim && seq.length === 1 && key === 'G' && n) {
+		if (!arrows && seq.length === 1 && key === 'G' && n) {
 			reader.navigate({ pageIndex: n - 1 });
 			return true;
 		}
@@ -396,25 +396,25 @@ export function installVim(getReader: () => VimReader | undefined, toggleColumns
 		const id = seq.join(' ');
 		const binding = bindings.get(id);
 		if (binding) {
-			if (cursor.active() && !Object.hasOwn(KEEP, nonVim ? binding.keys!.join(' ') : id)) cursor.exit();
+			if (cursor.active() && !Object.hasOwn(KEEP, arrows ? binding.keys!.join(' ') : id)) cursor.exit();
 			if (binding.run!(reader, event.shiftKey, n || 1) !== false) return true;
 		}
 		if (prefixes.has(id)) {
 			pending = seq;
 			if (hinted.has(id)) {
-				showHints(nonVim ? `${keyLabel(id)} ` : id.replaceAll(' ', ''), shortcuts
+				showHints(arrows ? `${keyLabel(id)} ` : id.replaceAll(' ', ''), shortcuts
 					.filter(({ keys }) => keys.length === seq.length + 1 && seq.every((k, i) => keys[i] === k))
 					.map(({ binding, keys }) => ({ key: keyLabel(keys[seq.length]), text: binding.hint ?? binding.help, status: binding.status?.(reader) })));
 			}
 			return true;
 		}
 		// The embedded reader also has bare shortcuts, including h and s for tools.
-		return nonVim && !event.ctrlKey && !event.altKey && event.key.length === 1 && event.key !== ' ';
+		return arrows && !event.ctrlKey && !event.altKey && event.key.length === 1 && event.key !== ' ';
 	};
 
 	const shortcuts = table.flatMap(binding => {
 		if (!binding.run) return [];
-		const sequences = nonVim ? binding.nonVim?.map(id => id === ' ' ? [id] : id.split(' ')) : [binding.keys!];
+		const sequences = arrows ? binding.arrows?.map(id => id === ' ' ? [id] : id.split(' ')) : [binding.keys!];
 		return sequences?.map(keys => ({ binding, keys })) ?? [];
 	});
 	const bindings = new Map<string, Binding>();

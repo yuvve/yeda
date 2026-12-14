@@ -218,7 +218,7 @@ const CONFIG_TEMPLATE: &str = r#"# Settings for this device. Everything else goe
 # The library yeda opens when given no folder and not started inside one.
 # library = "~/papers"
 
-# Startup keys: "vim" or "non-vim". yeda init asks; F12 switches for this session.
+# Startup keys: "vim" or "arrows". yeda init asks; F12 switches for this session.
 # default_key_scheme = "vim"
 
 # The PDF reader: "default" is yeda's own. Another command is run as <command> <pdf>
@@ -235,7 +235,7 @@ const CONFIG_TEMPLATE: &str = r#"# Settings for this device. Everything else goe
 # [vim_keys.normal]
 # "ctrl-d" = "half-down"
 #
-# [non_vim_keys.normal]
+# [arrows_keys.normal]
 # "F6" = "half-down"
 "#;
 
@@ -332,7 +332,7 @@ fn main() -> Result<()> {
                 let config = device_config_path().as_deref().map(yeda_fs::read_optional).transpose()?.flatten();
                 args.keys = match keys::default_scheme(config.as_deref())? {
                     keys::Scheme::Vim => yeda_reader_lib::KeyScheme::Vim,
-                    keys::Scheme::NonVim => yeda_reader_lib::KeyScheme::NonVim,
+                    keys::Scheme::Arrows => yeda_reader_lib::KeyScheme::Arrows,
                 };
             }
             yeda_reader_lib::run_with(args);

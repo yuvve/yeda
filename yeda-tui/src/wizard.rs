@@ -58,7 +58,7 @@ enum F {
 }
 
 const FIELDS: [(F, &str, &str); 12] = [
-    (F::Keys, "Keys", "startup keys: vim (j/k, dd, :) or non-vim (arrows, Delete, Ctrl, Alt and F-keys); default_key_scheme in config.toml"),
+    (F::Keys, "Keys", "startup keys: Vim (j/k, dd, :) or Arrows (arrows, Delete, Ctrl, Alt and F-keys); default_key_scheme in config.toml"),
     (F::Start, "Start", "import a Zotero library, or start an empty one"),
     (F::Zotero, "Zotero", "Zotero's data folder, the one holding zotero.sqlite; Zotero is only read"),
     (F::Library, "Library", "the new library's folder: created if missing; an existing yeda library gets what it lacks"),
@@ -153,7 +153,7 @@ impl Form {
     fn open_field(&mut self, at_start: bool) {
         self.edit = Some(match FIELDS[self.sel].0 {
             F::Keys => {
-                let options = [("vim", "vim"), ("non-vim: arrows, Ctrl, Alt and F-keys", "non-vim")]
+                let options = [("Vim", "vim"), ("Arrows: arrows, Ctrl, Alt and F-keys", "arrows")]
                     .into_iter().map(|(label, value)| Opt { label: label.into(), value: value.into() }).collect();
                 Edit::new(self.keys.name(), Kind::Pick, options, at_start)
             }
@@ -189,7 +189,7 @@ impl Form {
             match done {
                 Done::Commit(value) | Done::Save(value) => {
                     match FIELDS[self.sel].0 {
-                        F::Keys => self.keys = if value == Scheme::NonVim.name() { Scheme::NonVim } else { Scheme::Vim },
+                        F::Keys => self.keys = if value == Scheme::Arrows.name() { Scheme::Arrows } else { Scheme::Vim },
                         F::Start => self.import = value == "import",
                         F::Dest => self.set_dest(value.parse().expect("destination option has an index")),
                         F::Syncthing => self.stignore = value == "yes",
@@ -388,17 +388,17 @@ mod tests {
     }
 
     #[test]
-    fn keys_field_picks_non_vim_and_stops_letter_navigation() {
+    fn keys_field_picks_arrows_and_stops_letter_navigation() {
         let mut f = form();
         for key in [KeyCode::Enter, KeyCode::Down, KeyCode::Enter] {
             f.key(key.into(), 10);
         }
-        assert_eq!(f.keys, Scheme::NonVim);
+        assert_eq!(f.keys, Scheme::Arrows);
         f.key(KeyCode::Char('j').into(), 10);
         assert_eq!(f.sel, F::Keys as usize);
         f.key(KeyCode::Down.into(), 10);
         assert_eq!(f.sel, F::Start as usize);
-        assert_eq!(f.answers().unwrap().keys, Scheme::NonVim);
+        assert_eq!(f.answers().unwrap().keys, Scheme::Arrows);
     }
 
     #[test]

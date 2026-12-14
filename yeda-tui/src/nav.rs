@@ -54,14 +54,14 @@ pub fn nav(k: &KeyEvent, pending_d: &mut bool, scheme: Scheme) -> Nav {
 pub fn is_yes(k: &KeyEvent, scheme: Scheme) -> bool {
     match scheme {
         Scheme::Vim => k.code == KeyCode::Char('y') && k.modifiers.is_empty(),
-        Scheme::NonVim => k.code == KeyCode::Enter,
+        Scheme::Arrows => k.code == KeyCode::Enter,
     }
 }
 
 pub fn is_mark(k: &KeyEvent, scheme: Scheme) -> bool {
     match scheme {
         Scheme::Vim => k.code == KeyCode::Char('v') && !k.modifiers.contains(KeyModifiers::CONTROL),
-        Scheme::NonVim => k.code == KeyCode::Char(' ') && k.modifiers.is_empty(),
+        Scheme::Arrows => k.code == KeyCode::Char(' ') && k.modifiers.is_empty(),
     }
 }
 
@@ -130,18 +130,18 @@ mod tests {
     }
 
     #[test]
-    fn non_vim_browses_and_deletes_without_letters() {
+    fn arrows_browses_and_deletes_without_letters() {
         let mut pending = false;
         let mut go = |code, modifiers, scheme| nav(&KeyEvent::new(code, modifiers), &mut pending, scheme);
         let plain = KeyModifiers::NONE;
         assert_eq!(go(KeyCode::Char('j'), plain, Scheme::Vim), Nav::Down);
         assert_eq!(go(KeyCode::PageDown, plain, Scheme::Vim), Nav::HalfDown);
         for code in [KeyCode::Char('j'), KeyCode::Char('d'), KeyCode::Char('d')] {
-            assert_eq!(go(code, plain, Scheme::NonVim), Nav::Other);
+            assert_eq!(go(code, plain, Scheme::Arrows), Nav::Other);
         }
-        assert_eq!(go(KeyCode::Delete, plain, Scheme::NonVim), Nav::Delete);
-        assert_eq!(go(KeyCode::Char('f'), KeyModifiers::CONTROL, Scheme::NonVim), Nav::Filter);
-        assert_eq!(go(KeyCode::Down, plain, Scheme::NonVim), Nav::Down);
+        assert_eq!(go(KeyCode::Delete, plain, Scheme::Arrows), Nav::Delete);
+        assert_eq!(go(KeyCode::Char('f'), KeyModifiers::CONTROL, Scheme::Arrows), Nav::Filter);
+        assert_eq!(go(KeyCode::Down, plain, Scheme::Arrows), Nav::Down);
         assert!(!pending);
     }
 }

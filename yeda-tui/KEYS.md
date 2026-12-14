@@ -45,7 +45,7 @@ everywhere
 | `yy` | a new reference filled in from the selected one, with its tags, collections and status; on a saved search in the library column, a new search; Ctrl-S saves |
 | `:` | command line; Up/Down recall earlier commands, Tab/shift-Tab complete |
 | `?` | this list |
-| `F12` | switch between vim and non-vim keys for this session without changing the saved default |
+| `F12` | switch between Vim and Arrows keys for this session without changing the saved default |
 | `q` | close the open table cell, table, graph or annotations, else quit |
 | `ctrl-e` | scroll the graph down |
 | `ctrl-y` | scroll the graph up |
@@ -188,7 +188,7 @@ browse or edit in forms and pickers
 | `:cite [format]` | copy the selected or marked references: bibtex, ident (DOI, arXiv ID, ISBN or URL), a style (ieee, apa, …) or a .csl file |
 | `:fetch [storage]` | find and attach PDFs for the selected or marked references (:help explains it) |
 | `:keys` | this list |
-| `:toggle-keys` | switch between vim and non-vim keys for this session without changing the saved default |
+| `:toggle-keys` | switch between Vim and Arrows keys for this session without changing the saved default |
 | `:help` | guide: search syntax (AND, OR, NOT, fields), filters, saved searches |
 | `:help providers` | every provider preset as config, to pick or copy into yeda.toml |
 | `:failed` | what the last add or fetch could not get, with the reasons |
@@ -200,4 +200,4 @@ browse or edit in forms and pickers
 | `mouse` | a click selects and focuses; the wheel moves the selection, or scrolls the graph |
 | `narrow` | below 120 columns the right column is hidden, below 80 the library column too |
 | `--name value` | an option, anywhere in a command (also --name=value; put a value with spaces in "double quotes"); -- ends options, so the rest is text |
-| `keys` | default_key_scheme in ~/.config/yeda/config.toml picks the startup scheme; override bindings under [vim_keys.<context>] or [non_vim_keys.<context>] (:help shows how) |
+| `keys` | default_key_scheme in ~/.config/yeda/config.toml picks the startup scheme; override bindings under [vim_keys.<context>] or [arrows_keys.<context>] (:help shows how) |

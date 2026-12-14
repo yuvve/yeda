@@ -266,7 +266,7 @@ impl LlmDefaults {
 }
 
 /// The keys of the device config; `storage` may also be in `yeda.toml`.
-const DEVICE_KEYS: [&str; 6] = ["library", "reader", "default_key_scheme", "vim_keys", "non_vim_keys", "storage"];
+const DEVICE_KEYS: [&str; 6] = ["library", "reader", "default_key_scheme", "vim_keys", "arrows_keys", "storage"];
 
 pub const STATUSES: [&str; 5] = ["New", "To Read", "In Progress", "Read", "Not Reading"];
 
@@ -928,9 +928,9 @@ mod tests {
     #[test]
     fn key_settings_are_device_only() {
         for (key, text) in [
-            ("default_key_scheme", "default_key_scheme = \"non-vim\""),
+            ("default_key_scheme", "default_key_scheme = \"arrows\""),
             ("vim_keys", "[vim_keys.normal]\nx = \"\""),
-            ("non_vim_keys", "[non_vim_keys.normal]\nF2 = \"\""),
+            ("arrows_keys", "[arrows_keys.normal]\nF2 = \"\""),
         ] {
             assert!(Library::parse(None, Some(text), [], None).is_ok());
             let err = Library::parse(Some(text), None, [], None).unwrap_err();
