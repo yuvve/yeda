@@ -82,7 +82,7 @@ Create a library on a computer with `yeda init`. On the phone, grant file access
 
 ### Features
 
-- **Browse:** filter by collection, tag or saved search; search with the terminal app's syntax; sort.
+- **Browse:** filter by collection, tag or saved search; search with the terminal app's syntax, or build the search in a filter form where picking several values ORs them; sort.
 - **Paper page:** open or add PDFs, preview annotations, edit the Markdown note, change status, tags and collection.
 - **Reader:** the same as on the desktop, with Zotero-compatible annotations, column mode and a pen mode (the pen draws, a finger pans, a palm is ignored). An e-ink mode (Settings → Display → E-ink screen) shows one page at a time, turned by swiping, with black ink.
 - **Open with:** PDFs from outside the library open with their annotations in a `<file>.annotations/` folder.

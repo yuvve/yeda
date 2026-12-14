@@ -333,16 +333,17 @@ fn list(app: AppHandle, state: State<Shared>, filter: Filter, query: String, sor
 }
 
 #[derive(Serialize)]
-struct QueryFields {
-    fields: Vec<(String, String)>,
+struct FormFields {
+    values: Vec<String>,
+    other: Vec<(String, String)>,
     free: String,
 }
 
-/// A query's field terms and free text, for the filter form.
+/// A query as filter form values, for the filter form.
 #[tauri::command]
-fn parse_query(query: String) -> QueryFields {
-    let q = search::parse(&query);
-    QueryFields { fields: q.fields, free: q.free.replace("\\ ", " ") }
+fn parse_query(query: String) -> FormFields {
+    let q = search::form_query(&query);
+    FormFields { values: q.values, other: q.other, free: q.free }
 }
 
 /// Existing values of each filter form field.
@@ -352,8 +353,8 @@ fn filter_suggestions(app: AppHandle, state: State<Shared>) -> Res<std::collecti
 }
 
 #[tauri::command]
-fn compose_query(fields: Vec<(String, String)>, free: String) -> String {
-    search::compose(&fields, &free)
+fn compose_query(values: Vec<String>, other: Vec<(String, String)>, free: String) -> String {
+    search::compose_form(&values, &other, &free)
 }
 
 #[derive(Serialize)]

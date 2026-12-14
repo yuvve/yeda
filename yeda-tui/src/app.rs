@@ -1767,22 +1767,10 @@ impl App {
     }
 
     fn open_filter(&mut self) {
-        let q = search::parse(&self.query);
-        let mut values = vec![String::new(); FILTER_FIELDS.len()];
-        let mut other = Vec::new();
-        for (name, value) in q.fields {
-            let canonical = match name.as_str() {
-                "authors" => "author",
-                "collection" => "coll",
-                n => n,
-            };
-            match FILTER_FIELDS.iter().position(|(f, _)| *f == canonical) {
-                Some(i) if values[i].is_empty() && !value.is_empty() => values[i] = value,
-                _ => other.push((name, value)),
-            }
-        }
-        values.push(q.free.replace("\\ ", " "));
-        self.form = Some(FilterForm { values, sel: 0, other });
+        let q = search::form_query(&self.query);
+        let mut values = q.values;
+        values.push(q.free);
+        self.form = Some(FilterForm { values, sel: 0, other: q.other });
         self.mode = Mode::Filter;
     }
 
@@ -2966,13 +2954,7 @@ impl App {
 
     fn apply_filter(&mut self) {
         let Some(form) = self.form.take() else { return };
-        let mut fields = form.other;
-        for ((name, _), value) in FILTER_FIELDS.iter().zip(&form.values) {
-            if !value.trim().is_empty() {
-                fields.push((name.to_string(), value.trim().to_string()));
-            }
-        }
-        self.query = search::compose(&fields, &form.values[FILTER_FIELDS.len()]);
+        self.query = search::compose_form(&form.values[..FILTER_FIELDS.len()], &form.other, &form.values[FILTER_FIELDS.len()]);
         self.mode = Mode::Normal;
         self.pane = Pane::List;
         self.refilter();
