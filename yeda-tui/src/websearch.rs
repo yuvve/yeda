@@ -105,27 +105,27 @@ impl WebSearchForm {
         }
     }
 
-    pub fn hint(&self) -> String {
+    pub fn hint(&self, edit: &str) -> String {
         match self.selected() {
             Some(Row::Provider(p)) => {
                 let down = crate::discover::down(p);
                 if let Some(reason) = down {
                     return match p {
-                        Provider::Searxng => format!("down ({reason}), disabled until restart; e edits the URL, and saving it clears this"),
+                        Provider::Searxng => format!("down ({reason}), disabled until restart; {edit} edits the URL, and saving it clears this"),
                         Provider::ModelProviderWebSearch => format!("down ({reason}), disabled until restart; no form here, only a restart clears it"),
-                        _ => format!("down ({reason}), disabled until restart; e sets a new key and clears it"),
+                        _ => format!("down ({reason}), disabled until restart; {edit} sets a new key and clears it"),
                     };
                 }
                 match p {
-                    Provider::Keenable if self.key_set.get(&p).copied().unwrap_or(false) => "own key, no hourly limit; e replaces it".into(),
-                    Provider::Keenable => "shared public tier, limits per IP; e sets an API key".into(),
-                    Provider::Exa if self.key_set.get(&p).copied().unwrap_or(false) => "own key, billed by Exa; e replaces it".into(),
-                    Provider::Exa => "shared free tier; needs a direct IPv4 connection; e sets an API key".into(),
-                    Provider::Parallel if self.key_set.get(&p).copied().unwrap_or(false) => "own key, billed by Parallel after any free usage; e replaces it".into(),
-                    Provider::Parallel => "shared free tier, lower limits; e sets an API key".into(),
-                    Provider::Firecrawl if self.key_set.get(&p).copied().unwrap_or(false) => "own key, higher limits; e replaces it".into(),
-                    Provider::Firecrawl => "shared free tier, lower limits; e sets an API key".into(),
-                    Provider::Searxng => "your own instance; https only; e edits the URL and its basic-auth login".into(),
+                    Provider::Keenable if self.key_set.get(&p).copied().unwrap_or(false) => format!("own key, no hourly limit; {edit} replaces it"),
+                    Provider::Keenable => format!("shared public tier, limits per IP; {edit} sets an API key"),
+                    Provider::Exa if self.key_set.get(&p).copied().unwrap_or(false) => format!("own key, billed by Exa; {edit} replaces it"),
+                    Provider::Exa => format!("shared free tier; needs a direct IPv4 connection; {edit} sets an API key"),
+                    Provider::Parallel if self.key_set.get(&p).copied().unwrap_or(false) => format!("own key, billed by Parallel after any free usage; {edit} replaces it"),
+                    Provider::Parallel => format!("shared free tier, lower limits; {edit} sets an API key"),
+                    Provider::Firecrawl if self.key_set.get(&p).copied().unwrap_or(false) => format!("own key, higher limits; {edit} replaces it"),
+                    Provider::Firecrawl => format!("shared free tier, lower limits; {edit} sets an API key"),
+                    Provider::Searxng => format!("your own instance; https only; {edit} edits the URL and its basic-auth login"),
                     Provider::ModelProviderWebSearch => "the LLM profile's answer from what the model knows, without web search; uses the LLM key".into(),
                 }
             }

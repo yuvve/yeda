@@ -45,6 +45,7 @@ everywhere
 | `yy` | a new reference filled in from the selected one, with its tags, collections and status; on a saved search in the library column, a new search; Ctrl-S saves |
 | `:` | command line; Up/Down recall earlier commands, Tab/shift-Tab complete |
 | `?` | this list |
+| `F12` | switch between Vim and Arrows keys for this session without changing the saved default |
 | `q` | close the open table cell, table, graph or annotations, else quit |
 | `ctrl-e` | scroll the graph down |
 | `ctrl-y` | scroll the graph up |
@@ -125,12 +126,12 @@ browse or edit in forms and pickers
 | Keys | Does |
 | --- | --- |
 | `j / Down, k / Up` | browse next / previous row, wrapping |
-| `Ctrl-D / Ctrl-U` | browse half a page down / up, clamped |
+| `Ctrl-D / Ctrl-U, PageDown / PageUp` | browse half a page down / up, clamped |
 | `g / Home, G / End` | browse first / last row |
 | `Enter / a, i` | open a form field at the end, or at the start with i; act on a list item |
 | `Ctrl-A (browse)` | add where available |
-| `dd (browse)` | clear a field or remove an item; confirm stored entries and secrets with y |
-| `/ (browse)` | type a list filter; Enter keeps it, Esc clears it |
+| `dd / Delete (browse)` | clear a field or remove an item; confirm stored entries and secrets with y |
+| `/, Ctrl-F (browse)` | type a list filter; Enter keeps it, Esc clears it |
 | `Ctrl-S (browse)` | save or apply the form |
 | `Esc / q (browse)` | close without saving; clear a list filter first |
 | `Esc (init LLM setup)` | skip LLM setup and leave the library open; inside a field, undo the edit first |
@@ -154,7 +155,7 @@ browse or edit in forms and pickers
 | `:save <name>` | save the current search |
 | `:tag <tag> …` | add these tags to the selected or marked references; quote a tag with spaces |
 | `:summarize[!] [table] [--llm <profile>]` | fill the reference's table row with an LLM; ! overwrites |
-| `:critic [--llm <profile>]` | have the LLM review the selected paper critically, with the marked ones as context: its claims, conclusions, filler, errors and references, checked in OpenAlex; the reader shows the result as annotations, zc hides them; again replaces them |
+| `:critic [--llm <profile>]` | have the LLM review the selected paper critically, with the marked ones as context: its claims, conclusions, filler, errors and references, checked in OpenAlex; the reader shows the result as annotations, zc (Alt-V c) hides them; again replaces them |
 | `:cancel` | stop summarizing after the current paper |
 | `:export <table> <file.csv>` | export a table |
 | `:attach <file.pdf> [storage]` | add a PDF, copying or uploading it to a storage |
@@ -163,7 +164,7 @@ browse or edit in forms and pickers
 | `:storage migrate <storage>` | copy the PDFs in the default storage there, keeping their annotations, then make it the default; the originals stay |
 | `:detach` | remove one of the selected reference's PDFs with its annotations; the file stays where it is |
 | `:sync` | commit, pull and push the library with git |
-| `:diff` | the library's changes since the last :sync; v marks, d d undoes the selected or marked files |
+| `:diff` | the library's changes since the last :sync; v (Space) marks, d d (Delete) undoes the selected or marked files |
 | `:git-init [url]` | make the library folder a git repository and commit it; with a URL, push it there as origin |
 | `:graph[!] [citations]` | citation graph of the selected or marked references, from OpenAlex (:help explains it) |
 | `:graph tags` | the selected or marked references and their tags, clustered |
@@ -172,9 +173,9 @@ browse or edit in forms and pickers
 | `:found` | the papers the last :discover found |
 | `:history` | past commands; Enter puts one on the command line (Ctrl-R there) |
 | `:setup` | list everything :setup sets, as it is set now; Enter changes one |
-| `:setup llm providers\|profiles, :setup storage\|table` | Enter edits, Ctrl-A adds, dd deletes, / filters; * in storage sets the default |
+| `:setup llm providers\|profiles, :setup storage\|table` | Enter edits, Ctrl-A adds, dd (Delete) deletes, / (Ctrl-F) filters; * (Alt-D) in storage sets the default |
 | `:setup openalex` | set the optional OpenAlex API key, testing it first |
-| `:setup web-search` | the search providers :discover uses; Enter changes a row, e sets a key/URL |
+| `:setup web-search` | the search providers :discover uses; Enter changes a row, e (F2) sets a key/URL |
 | `:setup proxy` | set the library proxies :fetch opens papers through |
 | `:setup llm defaults` | the profile every LLM feature uses, one per feature, and :sync's summary or none |
 | `:config [library\|device]` | edit yeda.toml, or this device's config.toml, in $EDITOR |
@@ -187,6 +188,7 @@ browse or edit in forms and pickers
 | `:cite [format]` | copy the selected or marked references: bibtex, ident (DOI, arXiv ID, ISBN or URL), a style (ieee, apa, …) or a .csl file |
 | `:fetch [storage]` | find and attach PDFs for the selected or marked references (:help explains it) |
 | `:keys` | this list |
+| `:toggle-keys` | switch between Vim and Arrows keys for this session without changing the saved default |
 | `:help` | guide: search syntax (AND, OR, NOT, fields), filters, saved searches |
 | `:help providers` | every provider preset as config, to pick or copy into yeda.toml |
 | `:failed` | what the last add or fetch could not get, with the reasons |
@@ -198,4 +200,4 @@ browse or edit in forms and pickers
 | `mouse` | a click selects and focuses; the wheel moves the selection, or scrolls the graph |
 | `narrow` | below 120 columns the right column is hidden, below 80 the library column too |
 | `--name value` | an option, anywhere in a command (also --name=value; put a value with spaces in "double quotes"); -- ends options, so the rest is text |
-| `keys` | change them under [keys.<context>] in ~/.config/yeda/config.toml (:help shows how) |
+| `keys` | default_key_scheme in ~/.config/yeda/config.toml picks the startup scheme; override bindings under [vim_keys.<context>] or [arrows_keys.<context>] (:help shows how) |

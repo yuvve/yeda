@@ -266,7 +266,7 @@ impl LlmDefaults {
 }
 
 /// The keys of the device config; `storage` may also be in `yeda.toml`.
-const DEVICE_KEYS: [&str; 4] = ["library", "reader", "keys", "storage"];
+const DEVICE_KEYS: [&str; 6] = ["library", "reader", "default_key_scheme", "vim_keys", "arrows_keys", "storage"];
 
 pub const STATUSES: [&str; 5] = ["New", "To Read", "In Progress", "Read", "Not Reading"];
 
@@ -881,7 +881,7 @@ mod tests {
     fn keys_belong_to_one_file() {
         assert!(Library::parse(Some("reader = \"zathura\"\n"), None, [], None).is_err());
         assert!(Library::parse(None, Some("[llm_defaults]\ndefault = \"claude\"\n"), [], None).is_err());
-        let lib = Library::parse(Some("[llm_defaults]\ndefault = \"claude\"\n"), Some("library = \"~/l\"\nreader = \"zathura\"\n[keys.normal]\nx = \"\"\n"), [], None).unwrap();
+        let lib = Library::parse(Some("[llm_defaults]\ndefault = \"claude\"\n"), Some("library = \"~/l\"\nreader = \"zathura\"\n[vim_keys.normal]\nx = \"\"\n"), [], None).unwrap();
         assert_eq!(lib.reader.as_deref(), Some("zathura"));
     }
 
@@ -923,6 +923,19 @@ mod tests {
         };
         let text = String::from_utf8(bytes).unwrap();
         assert!(text.contains("future_key = 1") && text.contains("path = \"/shared\"") && text.contains("ml = \"red\""));
+    }
+
+    #[test]
+    fn key_settings_are_device_only() {
+        for (key, text) in [
+            ("default_key_scheme", "default_key_scheme = \"arrows\""),
+            ("vim_keys", "[vim_keys.normal]\nx = \"\""),
+            ("arrows_keys", "[arrows_keys.normal]\nF2 = \"\""),
+        ] {
+            assert!(Library::parse(None, Some(text), [], None).is_ok());
+            let err = Library::parse(Some(text), None, [], None).unwrap_err();
+            assert_eq!(err.to_string(), format!("yeda.toml: `{key}` belongs in the device config (~/.config/yeda/config.toml)"));
+        }
     }
 
     #[test]

@@ -224,6 +224,8 @@ THE COMMAND LINE  ( : )
   opens it at the start. In a picker, all three act on the selected item.
   Browsing never changes text. Ctrl-G opens the selected text field in
   $EDITOR in Filter and :setup, except for masked fields.
+  With Arrows keys, arrows, PageDown/PageUp and Home/End browse; Enter
+  opens, Delete clears or removes, Ctrl-F filters, Esc closes and Ctrl-S saves.
 
   While editing a field, use the same text editing keys as above. Typing
   filters the options and highlights the first match, and Enter takes the
@@ -354,19 +356,27 @@ UNDO  ( u, Ctrl-R )
 KEY BINDINGS
 
   Every key runs a command line, and every action is a command, so :down
-  and :annotations work like j and A. Rebind keys in ~/.config/yeda/config.toml:
+  and :annotations work like their bindings.
 
-    [keys.normal]                 # everywhere
-    "F" = "cite ieee"             # any command line, with arguments
-    "ctrl-g" = "fetch"
-    "x" = ""                      # unbinds x
-    [keys.graph]                  # in the graph column, before normal
+  Set default_key_scheme to "vim" or "arrows" in ~/.config/yeda/config.toml
+  to choose startup keys (yeda init asks). F12 or :toggle-keys switches
+  for this TUI session without saving. :keys lists the active bindings
+  and modal keys. Open the command line with : in vim or Ctrl-P in arrows.
+
+  Override either scheme independently in the same file:
+
+    [vim_keys.normal]             # everywhere
+    "F" = "cite ieee"              # any command line, with arguments
+    "x" = ""                      # unbinds x in this table
+    [vim_keys.graph]               # in the graph column, before normal
     "J" = "graph-scroll-down"
+    [arrows_keys.normal]
+    "F6" = "cite ieee"
 
-  Contexts: normal, library, graph, table, annotations. Keys are written as
-  typed (j, G, ?, :), with ctrl- and alt- prefixes, or by name: Enter, Esc,
-  Tab, Backspace, Space, Up, Down, Left, Right, Home, End, PageUp, PageDown,
-  F1.
+  Contexts: normal, library, graph, cluster, table, annotations. Keys are
+  written as typed (j, G, ?, :), with ctrl- and alt- prefixes, or by name:
+  Enter, Esc, Tab, Backspace, Space, Up, Down, Left, Right, Home, End,
+  PageUp, PageDown, F1.
   Space separates the keys of a sequence: "g g". :keys lists every binding
   in effect and every action.
 
@@ -404,6 +414,11 @@ THE READER  ( o, yeda read )
                            sidebar, zC column mode (also a toolbar button)
     ?                      search every keybind and run one with Enter
     q                      close the reader
+
+  With Arrows keys, use F7 for caret mode, arrows to move, Ctrl-F and F3
+  to search, Alt-V/Alt-G/Alt-T/Alt-C for menus, Delete to remove annotations,
+  F2 to edit comments, Ctrl-T for tags and F1 for help; the reader's KEYS.md
+  lists both schemes.
 
   Column mode is for two-column papers: each column fills the window's
   width and is read a screen at a time, left column then right. The

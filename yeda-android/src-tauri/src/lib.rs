@@ -14,7 +14,7 @@ use yeda_core::browse::{self, Filter, Sort, SortField};
 use yeda_core::library::{self, Library, Pdf, Ref, config_section};
 use yeda_core::search::{self, FILTER_FIELDS, Searcher};
 use yeda_core::Effect;
-use yeda_reader_lib::{Current, Doc};
+use yeda_reader_lib::{Current, Doc, KeyScheme};
 
 type Res<T> = Result<T, String>;
 
@@ -709,7 +709,7 @@ async fn open_ref(app: AppHandle, state: State<'_, Shared>, current: State<'_, C
     }
     match path {
         Some(pdf) if pdf.is_file() => {
-            current.open(Doc { pdf, annotations, page: None });
+            current.open(Doc { pdf, annotations, page: None, keys: KeyScheme::Vim });
             Ok(OpenRef::Opened)
         }
         _ => Ok(OpenRef::MissingStorage { storage }),
