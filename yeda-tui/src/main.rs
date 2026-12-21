@@ -35,7 +35,7 @@ use ratatui::crossterm::{execute, terminal};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use yeda_core::library::{self, Library};
 use yeda_core::{tables, zotero};
 
@@ -579,16 +579,7 @@ fn copy_pdfs(from: &str, to: &str, dir: &Path) -> Result<()> {
 
 fn detect_picker() -> Picker {
     let options = QueryStdioOptions { terminal_background_color_osc: true, ..QueryStdioOptions::default() };
-    let deadline = options.timeout;
-    let started = Instant::now();
-    let picker = Picker::from_query_stdio_with_options(options).unwrap_or_else(|_| Picker::halfblocks());
-    // On timeout (e.g. tmux without passthrough) ratatui-image leaves a thread blocked on stdin
-    // that would swallow the first keypress; a plain status request gives it a reply to exit on.
-    if started.elapsed() >= deadline {
-        let mut out = std::io::stdout();
-        let _ = out.write_all(b"\x1b[5n").and_then(|_| out.flush());
-    }
-    picker
+    Picker::from_query_stdio_with_options(options).unwrap_or_else(|_| Picker::halfblocks())
 }
 
 fn run(term: &mut DefaultTerminal, app: &mut App) -> Result<()> {
