@@ -155,7 +155,7 @@ export function showBrowser(openReader: () => void): () => boolean {
 	const style = h('style', { textContent: STYLE });
 	const status = h('div', { className: 'status' });
 	const main = h('main');
-	const search = h('input', { type: 'search', placeholder: 'Search (author:smith year:2020 …)' });
+	const search = h('input', { type: 'search', placeholder: 'Search (author:smith tag:ml|vision …)' });
 	const filterButton = h('button');
 	const sortButton = h('button', { onclick: () => showSortMenu() });
 	const syncButton = button('⟳', () => run(sync));
@@ -198,21 +198,40 @@ export function showBrowser(openReader: () => void): () => boolean {
 	const all = (kind: 'tag' | 'collection') =>
 		overview.sidebar.flatMap(e => (e.filter.kind === kind ? [e.filter.value] : []));
 	// Android WebView can leave a native suggestion popup on screen after its input is gone.
-	const suggestInput = (values: string[], props: Record<string, unknown> = {}) => {
+	const suggestInput = (values: string[], props: Record<string, unknown> = {}, alternatives = false) => {
 		const input = h('input', { autocomplete: 'off', ...props });
 		const list = h('ul', { className: 'suggestions', hidden: true });
 		const update = () => {
-			const typed = input.value.trim().toLowerCase();
-			const matches = values.filter(v => v !== input.value && v.toLowerCase().includes(typed));
+			const prefix = alternatives ? input.value.slice(0, input.value.lastIndexOf('|') + 1) : '';
+			const typed = input.value.slice(prefix.length).trim().toLowerCase();
+			const picked = alternatives ? new Set(prefix.split('|').map(v => v.trim())) : undefined;
+			const matches = values.filter(v => v !== input.value && !picked?.has(v) && v.toLowerCase().includes(typed));
 			list.replaceChildren(...matches.map(v => h('li', {
 				onmousedown: (e: Event) => e.preventDefault(),
-				onclick: () => { input.value = v; list.hidden = true; },
+				onclick: () => {
+					if (alternatives) {
+						input.value = prefix + v + '|';
+						update();
+					} else {
+						input.value = v;
+						list.hidden = true;
+					}
+				},
 			}, v)));
 			list.hidden = matches.length === 0;
 		};
-		input.addEventListener('focus', update);
+		input.addEventListener('focus', () => {
+			if (alternatives) {
+				const value = input.value.trimEnd();
+				if (value && !value.endsWith('|')) input.value = value + '|';
+			}
+			update();
+		});
 		input.addEventListener('input', update);
-		input.addEventListener('blur', () => list.hidden = true);
+		input.addEventListener('blur', () => {
+			if (alternatives) input.value = input.value.replace(/[|\s]+$/, '');
+			list.hidden = true;
+		});
 		return [input, h('span', { className: 'suggest' }, input, list)] as const;
 	};
 
@@ -237,20 +256,19 @@ export function showBrowser(openReader: () => void): () => boolean {
 
 	/** A form view of the search query: one input per field, then free text. */
 	async function showFilterForm() {
-		const parsed = await invoke<{ fields: [string, string][]; free: string }>('parse_query', { query: search.value });
+		const parsed = await invoke<{ values: string[]; other: [string, string][]; free: string }>('parse_query', { query: search.value });
 		const suggestions = await invoke<Record<string, string[]>>('filter_suggestions');
-		const known = new Set(overview.filter_fields.map(([f]) => f));
-		const kept = parsed.fields.filter(([f]) => !known.has(f));
-		const inputs = overview.filter_fields.map(([name, label]) => {
+		const inputs = overview.filter_fields.map(([name, label], i) => {
 			const [input, field] = suggestInput(suggestions[name] ?? [], {
-				value: parsed.fields.find(([f]) => f === name)?.[1] ?? '',
-			});
+				value: parsed.values[i],
+			}, true);
 			return [name, label, input, field] as const;
 		});
 		const free = h('input', { value: parsed.free });
 		const apply = () => run(async () => {
-			const fields = [...kept, ...inputs.filter(([, , i]) => i.value.trim()).map(([f, , i]) => [f, i.value.trim()])];
-			search.value = await invoke<string>('compose_query', { fields, free: free.value });
+			search.value = await invoke<string>('compose_query', {
+				values: inputs.map(([, , input]) => input.value), other: parsed.other, free: free.value,
+			});
 			await showList();
 		});
 		show(h('h2', {}, 'Filter'),
