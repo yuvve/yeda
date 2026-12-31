@@ -16,5 +16,5 @@ yeda-core = { workspace = true }
 android-native-keyring-store = "2.0.0"
 
 [target.'cfg(all(unix, not(target_os = "android")))'.dependencies]
-zbus-secret-service-keyring-store = { version = "1.0.1", features = ["crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "2.0.0", features = ["crypto-rust"] }
 zbus = "5.19.0"
